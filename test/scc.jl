@@ -2,6 +2,7 @@ using SteadyStateDiffEq, NonlinearSolve, OrdinaryDiffEq, Test
 using ModelingToolkit
 using ModelingToolkit: t_nounits as t, D_nounits as D
 using SCCNonlinearSolve: SCCAlg
+using OffsetArrays: OffsetArray
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface: SymbolCache, getsym, variable_index, variable_symbols
 using NonlinearSolve.NonlinearSolveBase: AbsNormSafeTerminationMode
@@ -850,6 +851,64 @@ SymbolicIndexingInterface.variable_symbols(sys::EnumeratedState) = sys.symbols
             @test !Base.mightalias(again.original.u, prob.u0)
             @test prob.u0 == zeros(shape)
             @test backing == zeros(size(backing))
+        end
+    end
+end
+
+@testset "SCC reconstruction preserves offset axes" begin
+    @testset "indices=$indices iip=$iip alg=$(nameof(typeof(alg)))" for (ax, indices) in (
+                ((-1:0,), [-1, 0]),
+                ((0:1,), [0, 1]),
+                ((0:1, -1:0), collect(1:4)),
+                ((0:1, -1:0), vec(collect(CartesianIndices((0:1, -1:0))))),
+            ), iip in (false, true),
+            alg in (SSRootfind(NewtonRaphson()), DynamicSS(Tsit5()), SICNM(Rodas5P()))
+        n = length(indices)
+        syms = [Symbol(:x, i) for i in 1:n]
+        roots = collect(2.0:(n + 1))
+        target = OffsetArray(reshape(roots, length.(ax)), ax)
+        sys = EnumeratedState(SymbolCache(Dict(zip(syms, indices))), reverse(syms))
+        f = if iip
+            SciMLBase.ODEFunction{true}((du, u, p, t) -> (du .= 3 .* (target .- u)); sys)
+        else
+            SciMLBase.ODEFunction{false}((u, p, t) -> 3 .* (target .- u); sys)
+        end
+        lower_sys = SymbolCache(reverse(syms))
+        nf = SciMLBase.NonlinearFunction{false}(
+            (u, p) -> reverse(roots) .- u; sys = lower_sys
+        )
+        lp = SCCNonlinearProblem(
+            (NonlinearProblem(nf, zeros(n)),), (Returns(nothing),); sys = lower_sys
+        )
+        u0 = OffsetArray(zeros(length.(ax)), ax)
+        prob = SteadyStateProblem(f, u0; lowered_problem = lp)
+        sol = solve(prob, alg; abstol = 1.0e-10, reltol = 1.0e-10)
+        @test successful_retcode(sol)
+        @test sol.prob isa SteadyStateProblem
+        @test sol.u isa typeof(prob.u0)
+        @test sol.resid isa typeof(prob.u0)
+        @test axes(sol.u) == axes(prob.u0)
+        @test axes(sol.resid) == axes(prob.u0)
+        @test sol.u ≈ target atol = 1.0e-8
+        @test sol[syms] ≈ roots atol = 1.0e-8
+        @test sol.resid == 3 .* (target .- sol.u)
+        @test !Base.mightalias(sol.u, prob.u0)
+        sol.u[begin] = -100.0
+        @test all(iszero, prob.u0)
+        @test sol.original.u ≈ reverse(roots) atol = 1.0e-8
+
+        if !(alg isa SSRootfind)
+            idxs = indices[[n, 1]]
+            cache = init(prob, alg; save_idxs = idxs, abstol = 1.0e-10, reltol = 1.0e-10)
+            sliced = solve!(cache)
+            @test sliced.u ≈ roots[[n, 1]] atol = 1.0e-8
+            @test sliced.resid == sliced.original.resid[idxs]
+            @test axes(sliced.original.u) == axes(prob.u0)
+            sliced.original.u[begin] = -100.0
+            again = solve!(cache)
+            @test again.original.u ≈ target atol = 1.0e-8
+            @test again.u ≈ roots[[n, 1]] atol = 1.0e-8
+            @test all(iszero, prob.u0)
         end
     end
 end
