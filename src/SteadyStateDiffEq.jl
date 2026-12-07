@@ -11,8 +11,8 @@ using SciMLPublic: @public
 using SciMLBase: SciMLBase, CallbackSet, LinearProblem, NonlinearProblem, ODEProblem,
     NonlinearSolution, ReturnCode, SteadyStateProblem, SteadyStateSolution, get_du, init,
     isinplace, remake, solve, solve!, step!, successful_retcode
-using SymbolicIndexingInterface: getsym, is_observed, is_variable, parameter_values,
-    variable_index, variable_symbols
+using SymbolicIndexingInterface: SymbolicIndexingInterface, getsym, is_observed,
+    is_variable, parameter_values, state_values, variable_index, variable_symbols
 
 const infnorm = Base.Fix2(norm, Inf)
 

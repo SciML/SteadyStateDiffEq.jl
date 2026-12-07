@@ -206,22 +206,136 @@ function SciMLBase.solve!(cache::SteadyStateSCCCache)
     )
 end
 
-@concrete struct SteadyStateODECache
-    prob
-    alg
-    integrator
-    setup
-    save_idxs
+mutable struct SteadyStateODECache{A, Args}
+    state::Any
+    alg::A
+    args::Args
+    direction_dirty::Bool
+end
+
+function SteadyStateODECache(prob, alg, integrator, setup, save_idxs, args, kwargs)
+    return SteadyStateODECache((; prob, integrator, setup, save_idxs, kwargs), alg, args, false)
+end
+
+function Base.getproperty(cache::SteadyStateODECache, name::Symbol)
+    if name === :state || name === :alg || name === :args || name === :direction_dirty
+        return getfield(cache, name)
+    elseif name === :ps
+        return SymbolicIndexingInterface.ParameterIndexingProxy(cache)
+    elseif name === :integrator
+        __sicnm_sync_modified!(cache)
+    end
+    return getproperty(getfield(cache, :state), name)
+end
+
+function Base.propertynames(::SteadyStateODECache, private::Bool = false)
+    names = (:prob, :alg, :integrator, :setup, :save_idxs, :args, :kwargs, :ps)
+    return private ? (names..., :state, :direction_dirty) : names
+end
+
+SymbolicIndexingInterface.symbolic_container(cache::SteadyStateODECache) = cache.prob
+SymbolicIndexingInterface.current_time(cache::SteadyStateODECache) =
+    SymbolicIndexingInterface.current_time(cache.prob)
+SymbolicIndexingInterface.parameter_values(cache::SteadyStateODECache) =
+    parameter_values(cache.state.integrator)
+function SymbolicIndexingInterface.state_values(cache::SteadyStateODECache)
+    __sicnm_sync_modified!(cache)
+    state = cache.state
+    u = SymbolicIndexingInterface.state_values(state.integrator)
+    return cache.alg isa SICNM ? view(u, 1:state.setup.n) : u
+end
+Base.getindex(cache::SteadyStateODECache, sym) =
+    SymbolicIndexingInterface.getu(cache, sym)(cache)
+Base.setindex!(cache::SteadyStateODECache, value, sym) =
+    SymbolicIndexingInterface.setu(cache, sym)(cache, value)
+function SymbolicIndexingInterface.set_state!(cache::SteadyStateODECache, val, idx)
+    state = cache.state
+    u = SymbolicIndexingInterface.state_values(state.integrator)
+    y = cache.alg isa SICNM ? view(u, 1:state.setup.n) : u
+    y[idx] = val
+    __after_steady_state_mutation!(cache)
+    return val
+end
+function SymbolicIndexingInterface.finalize_parameters_hook!(cache::SteadyStateODECache, _)
+    return __after_steady_state_mutation!(cache)
+end
+
+function __after_steady_state_mutation!(cache::SteadyStateODECache)
+    SciMLBase.derivative_discontinuity!(cache.state.integrator, true)
+    cache.direction_dirty = cache.alg isa SICNM
+    return nothing
+end
+
+function __sicnm_residual_and_direction(g, y, p, linsolve, iip)
+    if iip
+        gval = similar(y)
+        g(gval, y, p)
+        J = ForwardDiff.jacobian((res, y_) -> g(res, y_, p), similar(gval), y)
+    else
+        gval = g(y, p)
+        J = ForwardDiff.jacobian(y_ -> g(y_, p), y)
+    end
+    return gval, solve(LinearProblem(J, -gval), linsolve).u
+end
+
+function __sicnm_refresh_direction!(cache::SteadyStateODECache)
+    state = cache.state
+    setup = state.setup
+    integrator = state.integrator
+    u = state_values(integrator)
+    y = view(u, 1:setup.n)
+    p = parameter_values(integrator)
+    _, z = __sicnm_residual_and_direction(setup.g, y, p, cache.alg.linsolve, setup.iip)
+    copyto!(view(u, (setup.n + 1):(2 * setup.n)), z)
+    return nothing
+end
+
+function __sicnm_sync_modified!(cache::SteadyStateODECache)
+    cache.direction_dirty || return nothing
+    __sicnm_refresh_direction!(cache)
+    cache.direction_dirty = false
+    return nothing
+end
+
+"""
+    SciMLBase.reinit!(cache::SteadyStateODECache, u0 = cache.prob.u0; p = parameter_values(cache), kwargs...)
+
+Reinitialize a non-SCC `DynamicSS` or `SICNM` cache at `u0` and `p`; `u0` may also be
+given as the `u0` keyword. Rebuild the integrator and termination condition using the
+initialization options, with overrides from `kwargs`, including changes to option
+types. SICNM recomputes its consistent Newton direction. Return the same cache object.
+Replace its state only after the new setup initializes successfully; a failed rebuild
+retains its state.
+"""
+function SciMLBase.reinit!(
+        cache::SteadyStateODECache, u0 = nothing;
+        p = parameter_values(cache), kwargs...
+    )
+    state = cache.state
+    u0 === nothing && (u0 = get(kwargs, :u0, state.prob.u0))
+    prob = remake(state.prob; u0, p)
+    fresh = SciMLBase.__init(
+        prob, cache.alg, cache.args...; state.kwargs..., save_idxs = state.save_idxs,
+        __without_keys(kwargs, :u0)...
+    )
+    cache.state = fresh.state
+    cache.direction_dirty = false
+    return cache
 end
 
 function SciMLBase.solve!(cache::SteadyStateODECache)
-    odesol = solve!(cache.integrator)
+    __sicnm_sync_modified!(cache)
+    state = cache.state
+    odesol = solve!(state.integrator)
     return __steady_state_solution(
-        cache.prob, cache.alg, cache.setup, odesol, cache.save_idxs
+        state.prob, cache.alg, state.setup, odesol, state.save_idxs
     )
 end
 
-SciMLBase.step!(cache::SteadyStateODECache, args...) = step!(cache.integrator, args...)
+function SciMLBase.step!(cache::SteadyStateODECache, args...)
+    __sicnm_sync_modified!(cache)
+    return step!(cache.integrator, args...)
+end
 
 __get_tspan(u0, alg::Union{DynamicSS, SICNM}) = __get_tspan(u0, alg.tspan)
 __get_tspan(u0, tspan::Tuple) = tspan
@@ -231,9 +345,15 @@ function __get_tspan(u0, tspan::Number)
     )
 end
 
-function __without_verbose(kwargs)
-    return (; (name => value for (name, value) in pairs(kwargs) if name !== :verbose)...)
+function __without_keys(kwargs, keys...)
+    return (;
+        (
+            name => value for (name, value) in pairs(kwargs) if !(name in keys)
+        )...,
+    )
 end
+
+__without_verbose(kwargs) = __without_keys(kwargs, :verbose)
 
 # Shared `DynamicSS` setup for `__solve` and `__init`: the ODE problem integrating
 # `prob`'s residual to steady state and its termination callback. SCC lowerings are
@@ -352,7 +472,10 @@ function SciMLBase.__init(
         setup.run_kwargs..., odesolve_kwargs..., setup.callback, save_end = true,
         alias = setup.odealias
     )
-    return SteadyStateODECache(prob, alg, integrator, setup, save_idxs)
+    return SteadyStateODECache(
+        prob, alg, integrator, setup, save_idxs, args,
+        (; abstol, reltol, odesolve_kwargs, termination_condition, alias, kwargs...)
+    )
 end
 
 # SICNM: Semi-Implicit Continuous Newton Method
@@ -399,32 +522,24 @@ function __sicnm_ode_setup(
     t0 = first(tspan)
 
     g = if prob isa SteadyStateProblem
-        iip ? ((res, y) -> prob.f(res, y, p, t0)) : (y -> prob.f(y, p, t0))
+        iip ? ((res, y, p_) -> prob.f(res, y, p_, t0)) : ((y, p_) -> prob.f(y, p_, t0))
     elseif prob isa SciMLBase.HomotopyProblem
         # The `λ = λspan[2]` end of the homotopy is the actual system.
         λ1 = last(prob.λspan)
         fnl = NonlinearSolveBase.get_raw_f(SciMLBase.unwrapped_f(prob.f.f))
-        iip ? ((res, y) -> fnl(res, y, p, λ1)) : (y -> fnl(y, p, λ1))
+        iip ? ((res, y, p_) -> fnl(res, y, p_, λ1)) : ((y, p_) -> fnl(y, p_, λ1))
     elseif prob isa NonlinearProblem
         # AutoSpecialize wraps `prob.f` in FunctionWrappers compiled only for the
         # standard solver dual types, which cannot accept the SICNM JVP duals, so
         # unwrap down to the raw user function
         fnl = NonlinearSolveBase.get_raw_f(SciMLBase.unwrapped_f(prob.f.f))
-        iip ? ((res, y) -> fnl(res, y, p)) : (y -> fnl(y, p))
+        iip ? ((res, y, p_) -> fnl(res, y, p_)) : ((y, p_) -> fnl(y, p_))
     end
 
     # consistent initialization: z₀ = -J(y₀)⁻¹ g(y₀), solved with LinearSolve.jl
     y0 = float.(prob.u0)
     n = length(y0)
-    if iip
-        g0 = similar(y0)
-        g(g0, y0)
-        J0 = ForwardDiff.jacobian((res, y) -> g(res, y), similar(g0), y0)
-    else
-        g0 = g(y0)
-        J0 = ForwardDiff.jacobian(g, y0)
-    end
-    z0 = solve(LinearProblem(J0, -g0), alg.linsolve).u
+    g0, z0 = __sicnm_residual_and_direction(g, y0, p, alg.linsolve, iip)
     u0 = vcat(y0, z0)
     T = eltype(u0)
 
@@ -437,7 +552,7 @@ function __sicnm_ode_setup(
             copyto!(view(du, 1:n), z)
             gval = similar(u, n)
             jvp = view(du, (n + 1):(2n))
-            __sicnm_g_and_jvp!(gval, jvp, g, y, z)
+            __sicnm_g_and_jvp!(gval, jvp, (res, y_) -> g(res, y_, p_), y, z)
             jvp .+= gval
             return nothing
         end
@@ -445,7 +560,7 @@ function __sicnm_ode_setup(
         (u, p_, t) -> begin
             y = view(u, 1:n)
             z = view(u, (n + 1):(2n))
-            gval, jvp = __sicnm_g_and_jvp(g, y, z)
+            gval, jvp = __sicnm_g_and_jvp(y_ -> g(y_, p_), y, z)
             return vcat(z, jvp .+ gval)
         end
     end
@@ -458,11 +573,12 @@ function __sicnm_ode_setup(
     gbuf = iip ? similar(g0) : nothing
     function terminate_function(u, t, integrator)
         y = view(u, 1:n)
+        pcur = parameter_values(integrator)
         gval = if iip
-            g(gbuf, y)
+            g(gbuf, y, pcur)
             gbuf
         else
-            g(y)
+            g(y, pcur)
         end
         return tc_cache(gval, y, view(integrator.uprev, 1:n), t)
     end
@@ -526,11 +642,12 @@ end
 
 function __steady_state_solution(prob, alg::SICNM, setup, odesol, save_idxs)
     u, retcode = __sicnm_result(setup.tc_cache, odesol, setup.n)
+    p = parameter_values(odesol)
     resid = if setup.iip
-        setup.g(setup.gbuf, u)
+        setup.g(setup.gbuf, u, p)
         setup.gbuf
     else
-        setup.g(u)
+        setup.g(u, p)
     end
 
     if save_idxs !== nothing
@@ -567,7 +684,10 @@ function SciMLBase.__init(
         reltol = setup.ode_reltol, setup.run_kwargs..., odesolve_kwargs...,
         setup.callback, save_end = true
     )
-    return SteadyStateODECache(prob, alg, integrator, setup, save_idxs)
+    return SteadyStateODECache(
+        prob, alg, integrator, setup, save_idxs, args,
+        (; abstol, reltol, odesolve_kwargs, termination_condition, alias, kwargs...)
+    )
 end
 
 function __sicnm_result(tc_cache, odesol, n)
