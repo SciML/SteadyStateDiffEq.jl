@@ -89,8 +89,17 @@ When `prob` carries an `SCCNonlinearProblem` lowering, the blocks are solved one
 another and there is no single integrator to step. `solve!` runs that sequential solve.
 `step!`, `reinit!`, and symbolic indexing are defined only on the integrator cache
 (`SteadyStateODECache`) described above; calling any of them on the SCC lowering's
-cache (`SteadyStateSCCCache`) throws `MethodError`, since only `solve!` is supported
-on it.
+cache (`SteadyStateSCCCache`) throws `MethodError`.
+
+The default solver and `SSRootfind` also support `init` on an SCC lowering, returning
+the same `SteadyStateSCCCache`; without an SCC lowering they use the regular nonlinear
+solver caches. For all four, `init` materializes a callable lowering once, and each
+`solve!` performs a fresh solve on it, with the same algorithm and solution state
+ordering as `solve`. `state_values` and `parameter_values` expose the original
+problem's initial state and parameters by reference, even after solving. Read the
+returned solution for solved state values and symbolic indexing, including variables
+eliminated during lowering, and call `init` on a remade problem to change the
+operating point.
 
 ```julia
 using SciMLBase: SteadyStateProblem, init, solve!, step!

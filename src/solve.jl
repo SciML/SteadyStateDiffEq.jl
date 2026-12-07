@@ -154,8 +154,10 @@ function SciMLBase.solve(prob::SteadyStateProblem, args...; kwargs...)
     )
 end
 
-# `init(prob, ::DynamicSS/SICNM)` returns one of these caches; `solve!` finishes
-# it with the same steady-state finalization as `solve`.
+# `init` returns one of these caches for `DynamicSS`/`SICNM`, and for any solver on
+# an SCC lowering; `solve!` finishes it with the same finalization as `solve`.
+# `alg === nothing` marks the default solver and `SSRootfind`, whose `args` and
+# `prob` (carrying the materialized lowering) are handed back to `solve`.
 @concrete struct SteadyStateSCCCache
     prob
     lowered_problem
@@ -165,8 +167,25 @@ end
 end
 
 function SciMLBase.solve!(cache::SteadyStateSCCCache)
+    cache.alg === nothing && return solve(cache.prob, cache.args...; cache.kwargs...)
     return __solve_scc_lowering(
         cache.prob, cache.lowered_problem, cache.alg, cache.args...; cache.kwargs...
+    )
+end
+
+SymbolicIndexingInterface.state_values(cache::SteadyStateSCCCache) = state_values(cache.prob)
+function SymbolicIndexingInterface.parameter_values(cache::SteadyStateSCCCache)
+    return parameter_values(cache.prob)
+end
+
+function SciMLBase.__init(prob::SteadyStateProblem, ::Nothing, args...; kwargs...)
+    nlprob = NonlinearProblem(prob)
+    nlprob isa SciMLBase.SCCNonlinearProblem ||
+        return SciMLBase.__init(nlprob, nothing, args...; kwargs...)
+    # `default_set`/`second_time` steer `__init` dispatch and are not `solve` options.
+    return SteadyStateSCCCache(
+        remake(prob; lowered_problem = nlprob), nlprob, nothing, args,
+        __without_keys(kwargs, :default_set, :second_time)
     )
 end
 
