@@ -319,6 +319,41 @@ end
 
 __without_verbose(kwargs) = __without_keys(kwargs, :verbose)
 
+__is_identity_mass_matrix(mm::UniformScaling) = isone(mm.λ)
+__is_identity_mass_matrix(mm::Diagonal) = all(isone, mm.diag)
+__is_identity_mass_matrix(mm::Tuple) = all(__is_identity_mass_matrix, mm)
+__is_identity_mass_matrix(mm) = mm == I
+
+function __has_nonidentity_mass_matrix(f)
+    return hasproperty(f, :mass_matrix) && !__is_identity_mass_matrix(f.mass_matrix)
+end
+
+function __terminate_steady_state!(integrator)
+    SciMLBase.terminate!(integrator)
+    # The callback does not modify `u`, so skip post-termination DAE reinitialization.
+    SciMLBase.derivative_discontinuity!(integrator, false)
+    return nothing
+end
+
+function __dynamicss_du_terminate(tc_cache)
+    return function (u, t, integrator)
+        return tc_cache(get_du(integrator), u, integrator.uprev, t)
+    end
+end
+
+function __dynamicss_resid_terminate(tc_cache, f, resid_buf, ::Val{true})
+    return function (u, t, integrator)
+        f(resid_buf, u, parameter_values(integrator), t)
+        return tc_cache(resid_buf, u, integrator.uprev, t)
+    end
+end
+
+function __dynamicss_resid_terminate(tc_cache, f, ::Nothing, ::Val{false})
+    return function (u, t, integrator)
+        return tc_cache(f(u, parameter_values(integrator), t), u, integrator.uprev, t)
+    end
+end
+
 # Shared `DynamicSS` setup for `__solve` and `__init`: the ODE problem integrating
 # `prob`'s residual to steady state and its termination callback. SCC lowerings are
 # handled by `__solve_scc_lowering` before this is reached.
@@ -327,26 +362,27 @@ function __dynamicss_ode_setup(
         abstol, reltol, odesolve_kwargs, termination_condition, alias, kwargs...
     )
     tspan = __get_tspan(prob.u0, alg)
+    iip = isinplace(prob)
 
     f = if prob isa SteadyStateProblem
         prob.f
     elseif prob isa SciMLBase.HomotopyProblem
         # The `λ = λspan[2]` end of the homotopy is the actual system.
         λ1 = last(prob.λspan)
-        if isinplace(prob)
+        if iip
             (du, u, p, t) -> prob.f(du, u, p, λ1)
         else
             (u, p, t) -> prob.f(u, p, λ1)
         end
     elseif prob isa NonlinearProblem
-        if isinplace(prob)
+        if iip
             (du, u, p, t) -> prob.f(du, u, p)
         else
             (u, p, t) -> prob.f(u, p)
         end
     end
 
-    if isinplace(prob)
+    if iip
         du = similar(prob.u0)
         f(du, prob.u0, prob.p, first(tspan))
     else
@@ -357,24 +393,30 @@ function __dynamicss_ode_setup(
     abstol = NonlinearSolveBase.get_abstol(tc_cache)
     reltol = NonlinearSolveBase.get_reltol(tc_cache)
 
-    function terminate_function(u, t, integrator)
-        return tc_cache(get_du(integrator), integrator.u, integrator.uprev, t)
+    use_residual = __has_nonidentity_mass_matrix(f)
+    resid_buf = (use_residual && iip) ? similar(du) : nothing
+    terminate_function = if use_residual
+        __dynamicss_resid_terminate(tc_cache, f, resid_buf, Val(iip))
+    else
+        __dynamicss_du_terminate(tc_cache)
     end
 
-    callback = TerminateSteadyState(
-        abstol, reltol, terminate_function;
-        wrap_test = Val(false)
+    callback = DiscreteCallback(
+        terminate_function, __terminate_steady_state!; save_positions = (true, false)
     )
 
     haskey(kwargs, :callback) && (callback = CallbackSet(callback, kwargs[:callback]))
     haskey(odesolve_kwargs, :callback) &&
         (callback = CallbackSet(callback, odesolve_kwargs[:callback]))
     run_kwargs = pairs(__without_verbose(kwargs))
-    odeprob = ODEProblem{isinplace(prob), true}(f, prob.u0, tspan, prob.p)
+    odeprob = ODEProblem{iip, true}(f, prob.u0, tspan, prob.p)
     odealias = SciMLBase.ODEAliasSpecifier(;
         alias_p = alias.alias_p, alias_f = alias.alias_f, alias_u0 = alias.alias_u0
     )
-    return (; odeprob, tc_cache, abstol, reltol, callback, run_kwargs, odealias)
+    return (;
+        odeprob, tc_cache, f, use_residual, resid_buf, iip,
+        abstol, reltol, callback, run_kwargs, odealias,
+    )
 end
 
 function SciMLBase.__solve(
@@ -401,7 +443,7 @@ function SciMLBase.__solve(
 end
 
 function __steady_state_solution(prob, alg::DynamicSS, setup, odesol, save_idxs)
-    resid, u, retcode = __get_result_from_sol(setup.tc_cache, odesol)
+    resid, u, retcode = __get_result_from_sol(setup, odesol)
 
     if save_idxs !== nothing
         u = u[save_idxs]
@@ -547,9 +589,8 @@ function __sicnm_ode_setup(
         return tc_cache(gval, y, view(integrator.uprev, 1:n), t)
     end
 
-    callback = TerminateSteadyState(
-        abstol, reltol, terminate_function;
-        wrap_test = Val(false)
+    callback = DiscreteCallback(
+        terminate_function, __terminate_steady_state!; save_positions = (true, false)
     )
 
     haskey(kwargs, :callback) && (callback = CallbackSet(callback, kwargs[:callback]))
@@ -661,10 +702,21 @@ function __sicnm_result(tc_cache, odesol, n)
     return u, retcode
 end
 
-function __get_result_from_sol(tc_cache, odesol)
+function __get_result_from_sol(setup, odesol)
     u, t, retcode = termination_condition_result(
-        tc_cache, last(odesol.u), last(odesol.t), odesol.retcode
+        setup.tc_cache, last(odesol.u), last(odesol.t), odesol.retcode
     )
-    du = odesol(t, Val{1})
-    return du, u, retcode
+    resid = if setup.use_residual
+        p = parameter_values(odesol)
+        if setup.iip
+            r = similar(setup.resid_buf)
+            setup.f(r, u, p, t)
+            r
+        else
+            setup.f(u, p, t)
+        end
+    else
+        odesol(t, Val{1})
+    end
+    return resid, u, retcode
 end
