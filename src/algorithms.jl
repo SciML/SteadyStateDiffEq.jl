@@ -138,9 +138,14 @@ SSRootfind() = SSRootfind(nothing)
 Solve a steady-state problem by evolving the corresponding ODE until the derivative is
 close to zero.
 
-`DynamicSS` internally adds a `TerminateSteadyState` callback. The `abstol` and
-`reltol` keywords passed to `solve` control the steady-state termination condition. Use
-`odesolve_kwargs` to pass separate keyword arguments to the ODE solve.
+`DynamicSS` internally adds a steady-state termination callback. For problems with a
+non-identity mass matrix (such as mass-matrix DAEs), the termination condition and
+reported `resid` evaluate the steady-state residual `f(u, p, t)` directly rather than
+the time derivative `du/dt`. For these problems, if the residual has not met the
+tolerance by the time `t` exceeds `sqrt(floatmax(typeof(t)))`, the solve stops with
+`ReturnCode.Failure`. The `abstol` and `reltol` keywords passed to `solve` control the
+steady-state termination condition. Use `odesolve_kwargs` to pass separate keyword
+arguments to the ODE solve.
 
 An `SCCNonlinearProblem` can also be solved directly: its blocks are solved
 sequentially in SCC order, updating each block's parameters from the upstream

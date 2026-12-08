@@ -3,14 +3,13 @@ module SteadyStateDiffEq
 using ConcreteStructs: @concrete
 import DiffEqBase
 using NonlinearSolveBase: NonlinearSolveBase, termination_condition_result
-using DiffEqCallbacks: TerminateSteadyState
 using ForwardDiff: ForwardDiff
-using LinearAlgebra: Diagonal, norm
+using LinearAlgebra: Diagonal, I, UniformScaling, norm
 using LinearSolve: LinearSolve
 using SciMLPublic: @public
-using SciMLBase: SciMLBase, CallbackSet, LinearProblem, NonlinearProblem, ODEProblem,
-    NonlinearSolution, ReturnCode, SteadyStateProblem, SteadyStateSolution, get_du, init,
-    isinplace, remake, solve, solve!, step!, successful_retcode
+using SciMLBase: SciMLBase, CallbackSet, DiscreteCallback, LinearProblem, NonlinearProblem,
+    ODEProblem, NonlinearSolution, ReturnCode, SteadyStateProblem, SteadyStateSolution,
+    get_du, init, isinplace, remake, solve, solve!, step!, successful_retcode
 using SymbolicIndexingInterface: SymbolicIndexingInterface, parameter_values, state_values
 
 const infnorm = Base.Fix2(norm, Inf)
