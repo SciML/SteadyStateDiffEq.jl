@@ -328,11 +328,18 @@ function __has_nonidentity_mass_matrix(f)
     return hasproperty(f, :mass_matrix) && !__is_identity_mass_matrix(f.mass_matrix)
 end
 
-function __terminate_steady_state!(integrator)
-    SciMLBase.terminate!(integrator)
+function __terminate_steady_state!(integrator, retcode = ReturnCode.Terminated)
+    SciMLBase.terminate!(integrator, retcode)
     # The callback does not modify `u`, so skip post-termination DAE reinitialization.
     SciMLBase.derivative_discontinuity!(integrator, false)
     return nothing
+end
+
+__abandon_steady_state!(integrator) = __terminate_steady_state!(integrator, ReturnCode.Failure)
+
+function __time_horizon_exceeded(u, t, integrator)
+    τ = float(t / oneunit(t))
+    return abs(τ) > sqrt(floatmax(typeof(τ)))
 end
 
 function __dynamicss_du_terminate(tc_cache)
@@ -404,6 +411,15 @@ function __dynamicss_ode_setup(
     callback = DiscreteCallback(
         terminate_function, __terminate_steady_state!; save_positions = (true, false)
     )
+    if use_residual
+        # The integration error can keep `f` above tolerance forever, and `FBDF` can hang
+        # once `dt` overflows. Convergence runs second so it takes precedence.
+        horizon = DiscreteCallback(
+            __time_horizon_exceeded, __abandon_steady_state!;
+            save_positions = (false, false)
+        )
+        callback = CallbackSet(horizon, callback)
+    end
 
     haskey(kwargs, :callback) && (callback = CallbackSet(callback, kwargs[:callback]))
     haskey(odesolve_kwargs, :callback) &&

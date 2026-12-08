@@ -134,6 +134,35 @@ end
         @test norm(r, Inf) <= 2.0e-8
     end
 
+    @testset "Unreachable residual tolerance fails before time overflows ($T)" for T in
+        (Float32, Float64)
+
+        # `u^2 - 2` is nonzero for every floating point `u`.
+        fn = ODEFunction(
+            (u, p, t) -> [1 - u[1], u[2]^2 - 2]; mass_matrix = Diagonal(T[1, 0])
+        )
+        prob = SteadyStateProblem(fn, T[0, sqrt(T(2))])
+        sol = solve(
+            prob, DynamicSS(Rodas5P()); abstol = T(1.0e-20),
+            termination_condition = AbsNormTerminationMode(SteadyStateDiffEq.infnorm),
+            odesolve_kwargs = (; abstol = T(1.0e-4), reltol = T(1.0e-4))
+        )
+        @test sol.retcode == ReturnCode.Failure
+        @test sqrt(floatmax(T)) < sol.original.t[end] < floatmax(T)^0.75
+        @test sol.resid ≈ eval_resid(prob, sol.u)
+    end
+
+    @testset "Convergence takes precedence over the time horizon" begin
+        fn = ODEFunction((u, p, t) -> 1 .- u; mass_matrix = Diagonal([2.0, 1.0]))
+        sol = solve(
+            SteadyStateProblem(fn, [0.0, 0.0]),
+            DynamicSS(Rodas5P(); tspan = (1.0e160, Inf));
+            odesolve_kwargs = (; dt = 1.0e150)
+        )
+        @test sol.retcode == ReturnCode.Success
+        @test sol.original.t[end] > sqrt(floatmax(Float64))
+    end
+
     @testset "Cache interface, parameter mutation, reinit!, and save_idxs" begin
         sys = SymbolCache([:x, :y], [:k, :c])
         prob = make_dae_problem(true, [1.0e5, 2.0]; sys)
