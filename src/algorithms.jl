@@ -94,8 +94,11 @@ block solvers.
 
 A `SteadyStateProblem` that records a `lowered_problem` (for example the SCC
 decomposition stored by `ModelingToolkit`) is solved through that lowering;
-since the lowering defines its own state ordering, the returned solution is
-expressed on the lowered problem.
+when the problem has symbolic variables resolved by the lowering, the returned
+solution is re-expressed on the original `SteadyStateProblem` (in its state
+ordering) with the lowered solution preserved in `sol.original`. Without a
+symbolic mapping back to the original problem, the solution remains expressed
+on the lowered problem.
 
 # Arguments
 
@@ -150,8 +153,10 @@ are solved directly, and the remaining blocks are integrated to steady state by
 nonlinear block's residual to be attracting under its own pseudo-transient
 dynamics, not a globally attracting concatenated field. A `SteadyStateProblem`
 that records an `SCCNonlinearProblem` as its `lowered_problem` (for example one
-built by `ModelingToolkit`) takes the same sequential solve, and its solution
-is expressed on the lowered problem's state ordering.
+built by `ModelingToolkit`) takes the same sequential solve; when the problem
+has symbolic variables resolved by the lowering, the returned solution is
+re-expressed on the original `SteadyStateProblem` (with the lowered solution in
+`sol.original`), and otherwise remains expressed on the lowered problem.
 
 # Arguments
 
@@ -253,8 +258,10 @@ continuous-Newton flow on the block residual — so convergence only requires ea
 nonlinear block to be tractable for SICNM on its own, not the concatenated
 system. A `SteadyStateProblem` that records an `SCCNonlinearProblem` as its
 `lowered_problem` (for example one built by `ModelingToolkit`) takes the same
-sequential solve, and its solution is expressed on the lowered problem's state
-ordering.
+sequential solve; when the problem has symbolic variables resolved by the
+lowering, the returned solution is re-expressed on the original
+`SteadyStateProblem` (with the lowered solution in `sol.original`), and
+otherwise remains expressed on the lowered problem.
 
 # Arguments
 
