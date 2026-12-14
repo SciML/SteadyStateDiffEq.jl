@@ -1,4 +1,5 @@
 using SteadyStateDiffEq, NonlinearSolve, OrdinaryDiffEq, Test
+using SteadyStateDiffEq: SymbolicIndexingInterface
 using ModelingToolkit
 using ModelingToolkit: t_nounits as t, D_nounits as D
 using SCCNonlinearSolve: SCCAlg
@@ -393,13 +394,20 @@ end
     @test prob.lowered_problem !== nothing
 
     # The `SSRootfind` solve happens on the `SCCNonlinearProblem` lowering, and
-    # `sol` is expressed on it.
+    # the returned solution is lifted back onto `prob` with the lowered
+    # solution kept in `sol.original`.
     sol = solve(
         prob, SSRootfind(NewtonRaphson()); abstol = 1.0e-12, reltol = 1.0e-12
     )
     @test successful_retcode(sol)
     @test sol[states] ≈ expected atol = 1.0e-9
-    @test sol.prob isa SCCNonlinearProblem
+    @test sol.prob isa SteadyStateProblem
+    @test sol.prob.f.sys === prob.f.sys
+    @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+    @test length(sol.u) == length(prob.u0)
+    @test sol.u ≈ sol[unknowns(sys)] atol = 1.0e-9
+    @test maximum(abs, sol.resid) < 1.0e-9
+    @test sol.original.prob isa SCCNonlinearProblem
 end
 
 @testset "DynamicSS on a SteadyStateProblem with an SCC lowering" begin
@@ -416,8 +424,13 @@ end
     sol = solve(prob, DynamicSS(); abstol = 1.0e-10, reltol = 1.0e-10)
     @test successful_retcode(sol)
     @test sol[[a, b, x]] ≈ [1, 2, cbrt(3)] atol = 1.0e-8
-    @test sol.prob isa SCCNonlinearProblem
-    @test sol.original isa Tuple{SciMLBase.LinearSolution, NonlinearSolution}
+    @test sol.prob isa SteadyStateProblem
+    @test sol.prob.f.sys === prob.f.sys
+    @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+    @test length(sol.u) == length(prob.u0)
+    @test sol.u ≈ sol[unknowns(sys)] atol = 1.0e-8
+    @test sol.original.prob isa SCCNonlinearProblem
+    @test sol.original.original isa Tuple{SciMLBase.LinearSolution, NonlinearSolution}
 end
 
 @testset "SICNM on a SteadyStateProblem with an SCC lowering" begin
@@ -433,8 +446,13 @@ end
     sol = solve(prob, SICNM(Rodas5P()); abstol = 1.0e-10, reltol = 1.0e-10)
     @test successful_retcode(sol)
     @test sol[[a, b, x]] ≈ [1, 2, cbrt(3)] atol = 1.0e-8
-    @test sol.prob isa SCCNonlinearProblem
-    @test sol.original isa Tuple{SciMLBase.LinearSolution, NonlinearSolution}
+    @test sol.prob isa SteadyStateProblem
+    @test sol.prob.f.sys === prob.f.sys
+    @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+    @test length(sol.u) == length(prob.u0)
+    @test sol.u ≈ sol[unknowns(sys)] atol = 1.0e-8
+    @test sol.original.prob isa SCCNonlinearProblem
+    @test sol.original.original isa Tuple{SciMLBase.LinearSolution, NonlinearSolution}
 end
 
 # `solve!(init(prob, alg))` goes through the same steady-state finalization as
@@ -534,5 +552,176 @@ end
         test_matches_solve(
             prob, alg; save_idxs = [1], abstol = 1.0e-10, reltol = 1.0e-10
         )
+    end
+end
+
+@testset "Lowered SteadyStateProblem solutions stay in original problem coordinates" begin
+    @testset "Empty SCC schedule (chain)" begin
+        @parameters a = 1.0 b = 2.0
+        @variables x(t) = 1.0 y(t) = 1.0 z(t) = 1.0 w(t)
+        eqs = [D(x) ~ a - x, D(y) ~ x - b * y, D(z) ~ y - z, w ~ x + y + z]
+        sys = mtkcompile(System(eqs, t; name = :chain))
+        op = [x => 0.1, y => 0.2, z => 0.3]
+        prob = SteadyStateProblem(sys, op)
+        sol_wo = solve(remake(prob; lowered_problem = nothing), NewtonRaphson())
+
+        @testset "alg=$(alg === nothing ? :default : nameof(typeof(alg)))" for alg in (
+                nothing,
+                NewtonRaphson(),
+                SSRootfind(NewtonRaphson()),
+                DynamicSS(Tsit5()),
+                SICNM(Rodas5P()),
+            )
+            sol = alg === nothing ?
+                solve(prob; abstol = 1.0e-10, reltol = 1.0e-10) :
+                solve(prob, alg; abstol = 1.0e-10, reltol = 1.0e-10)
+            @test successful_retcode(sol)
+            @test sol.prob isa SteadyStateProblem
+            @test sol.prob.f.sys === prob.f.sys
+            @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+            @test ModelingToolkit.is_time_dependent(
+                SymbolicIndexingInterface.symbolic_container(sol)
+            )
+            @test isequal(unknowns(sol.prob.f.sys), unknowns(sys))
+            @test length(sol.u) == length(prob.u0)
+            @test sol.u ≈ sol_wo.u atol = 1.0e-7
+            @test length(sol.resid) == length(prob.u0)
+            @test maximum(abs, sol.resid) < 1.0e-7
+            @test sol[x] ≈ 1.0 atol = 1.0e-7
+            @test sol[y] ≈ 0.5 atol = 1.0e-7
+            @test sol[z] ≈ 0.5 atol = 1.0e-7
+            @test sol[w] ≈ 2.0 atol = 1.0e-7
+            rebuilt = SteadyStateProblem(sol.prob.f.sys, op)
+            @test rebuilt isa SteadyStateProblem
+        end
+    end
+
+    @testset "Reordered single-block lowering (Lotka-Volterra)" begin
+        @parameters α = 1.5 β = 1.0 γ = 3.0 δ = 1.0
+        @variables u(t) = 1.0 v(t) = 1.0
+        lv = mtkcompile(
+            System([D(u) ~ α * u - β * u * v, D(v) ~ -γ * v + δ * u * v], t; name = :lv)
+        )
+        lvprob = SteadyStateProblem(lv, [u => 2.9, v => 1.6])
+        lvsol_wo = solve(remake(lvprob; lowered_problem = nothing), NewtonRaphson())
+
+        @testset "alg=$(alg === nothing ? :default : nameof(typeof(alg)))" for alg in (
+                nothing, NewtonRaphson(), SSRootfind(NewtonRaphson()),
+            )
+            lvsol = alg === nothing ? solve(lvprob) : solve(lvprob, alg)
+            @test successful_retcode(lvsol)
+            @test lvsol.prob isa SteadyStateProblem
+            @test lvsol.prob.f.sys === lvprob.f.sys
+            @test ModelingToolkit.is_time_dependent(lvsol.prob.f.sys)
+            @test isequal(unknowns(lvsol.prob.f.sys), unknowns(lv))
+            @test lvsol.u ≈ lvsol_wo.u atol = 1.0e-9
+            @test maximum(abs, lvsol.resid) < 1.0e-9
+            @test lvsol[u] ≈ 3.0 atol = 1.0e-9
+            @test lvsol[v] ≈ 1.5 atol = 1.0e-9
+        end
+    end
+
+    @testset "Multi-block SCC lowering with eliminated state and save_idxs" begin
+        @variables a(t) b(t) x(t) [irreducible = true]
+        @named model = System(
+            [D(a) ~ 5 - 3a - b, D(b) ~ 5 - a - 2b, D(x) ~ a + b - x^3], t
+        )
+        sys = mtkcompile(model)
+        prob = SteadyStateProblem(sys, [a => 0.8, b => 1.8, x => 0.8])
+        ref = solve(
+            remake(prob; lowered_problem = nothing), NewtonRaphson();
+            abstol = 1.0e-12, reltol = 1.0e-12
+        )
+
+        for sol in (
+                solve(prob),
+                solve(prob, NewtonRaphson(); abstol = 1.0e-12, reltol = 1.0e-12),
+            )
+            @test successful_retcode(sol)
+            @test sol.prob isa SteadyStateProblem
+            @test sol.prob.f.sys === prob.f.sys
+            @test sol.u ≈ ref.u atol = 1.0e-9
+            @test maximum(abs, sol.resid) < 1.0e-9
+            @test sol[[a, b, x]] ≈ [1.0, 2.0, cbrt(3)] atol = 1.0e-9
+        end
+
+        for alg in (DynamicSS(Tsit5()), SICNM(Rodas5P()))
+            sol_idx = solve(
+                prob, alg; save_idxs = [1], abstol = 1.0e-10, reltol = 1.0e-10
+            )
+            @test successful_retcode(sol_idx)
+            @test sol_idx.prob isa SteadyStateProblem
+            @test sol_idx.prob.f.sys === prob.f.sys
+            @test sol_idx.u ≈ ref.u[1:1] atol = 1.0e-8
+            @test length(sol_idx.resid) == 1
+            @test abs(only(sol_idx.resid)) < 1.0e-8
+        end
+    end
+
+    @testset "Array variables" begin
+        @variables v(t)[1:3]
+        eqs = [D(v[1]) ~ 1.0 - v[1], D(v[2]) ~ v[1] - 2.0 * v[2], D(v[3]) ~ v[2] - v[3]]
+        sys = mtkcompile(System(eqs, t; name = :arr))
+        prob = SteadyStateProblem(sys, [v => [0.1, 0.2, 0.3]])
+        sol_wo = solve(remake(prob; lowered_problem = nothing), NewtonRaphson())
+
+        for sol in (solve(prob), solve(prob, NewtonRaphson()))
+            @test successful_retcode(sol)
+            @test sol.prob isa SteadyStateProblem
+            @test sol.prob.f.sys === prob.f.sys
+            @test sol.u isa Vector{Float64}
+            @test sol.u ≈ sol_wo.u atol = 1.0e-9
+            @test maximum(abs, sol.resid) < 1.0e-9
+            @test sol[v] ≈ [1.0, 0.5, 0.5] atol = 1.0e-9
+        end
+    end
+
+    @testset "Zero-unknown symbolic system" begin
+        @parameters c = 2.0
+        @variables x(t) y(t)
+        sys = mtkcompile(System([0 ~ x - c, y ~ 2x], t; name = :zero_unk))
+        prob = SteadyStateProblem(sys, [c => 3.0])
+
+        for sol in (solve(prob), solve(prob, NewtonRaphson()), solve(prob, SSRootfind()))
+            @test successful_retcode(sol)
+            @test sol.prob isa SteadyStateProblem
+            @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+            @test isempty(sol.u)
+            @test sol[x] ≈ 3.0
+            @test sol[y] ≈ 6.0
+        end
+    end
+
+    @testset "Operating-point override via solve kwargs" begin
+        @parameters a = 1.0 b = 2.0
+        @variables x(t) = 1.0 y(t) = 1.0 z(t) = 1.0
+        sys = mtkcompile(
+            System([D(x) ~ a - x, D(y) ~ x - b * y, D(z) ~ y - z], t; name = :chain_kw)
+        )
+        prob = SteadyStateProblem(sys, [x => 0.1, y => 0.2, z => 0.3])
+        prob_remade = remake(prob; p = [a => 4.0, b => 2.0])
+
+        sol = solve(prob, NewtonRaphson(); p = prob_remade.p)
+        @test successful_retcode(sol)
+        @test sol.prob isa SteadyStateProblem
+        @test sol[x] ≈ 4.0 atol = 1.0e-9
+        @test sol[y] ≈ 2.0 atol = 1.0e-9
+        @test sol[z] ≈ 2.0 atol = 1.0e-9
+        @test maximum(abs, sol.resid) < 1.0e-9
+    end
+
+    @testset "Failed solve preserves original problem coordinates" begin
+        @parameters α = 1.5 β = 1.0 γ = 3.0 δ = 1.0
+        @variables u(t) = 1.0 v(t) = 1.0
+        lv = mtkcompile(
+            System([D(u) ~ α * u - β * u * v, D(v) ~ -γ * v + δ * u * v], t; name = :lv_fail)
+        )
+        lvprob = SteadyStateProblem(lv, [u => 2.9, v => 1.6])
+
+        sol = solve(lvprob, NewtonRaphson(); maxiters = 0)
+        @test !successful_retcode(sol)
+        @test sol.prob isa SteadyStateProblem
+        @test length(sol.u) == length(lvprob.u0)
+        @test length(sol.resid) == length(lvprob.u0)
     end
 end
