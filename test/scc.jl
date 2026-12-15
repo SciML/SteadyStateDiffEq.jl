@@ -556,43 +556,48 @@ end
 end
 
 @testset "Lowered SteadyStateProblem solutions stay in original problem coordinates" begin
-    @testset "Empty SCC schedule (chain)" begin
-        @parameters a = 1.0 b = 2.0
-        @variables x(t) = 1.0 y(t) = 1.0 z(t) = 1.0 w(t)
-        eqs = [D(x) ~ a - x, D(y) ~ x - b * y, D(z) ~ y - z, w ~ x + y + z]
-        sys = mtkcompile(System(eqs, t; name = :chain))
-        op = [x => 0.1, y => 0.2, z => 0.3]
-        prob = SteadyStateProblem(sys, op)
-        sol_wo = solve(remake(prob; lowered_problem = nothing), NewtonRaphson())
+    # ModelingToolkit < 11.45.2 errors while building SCC lowerings for
+    # empty schedules, zero-unknown systems, and array-variable operating points.
+    supports_edge_lowerings = pkgversion(ModelingToolkit) >= v"11.45.2"
+    if supports_edge_lowerings
+        @testset "Empty SCC schedule (chain)" begin
+            @parameters a = 1.0 b = 2.0
+            @variables x(t) = 1.0 y(t) = 1.0 z(t) = 1.0 w(t)
+            eqs = [D(x) ~ a - x, D(y) ~ x - b * y, D(z) ~ y - z, w ~ x + y + z]
+            sys = mtkcompile(System(eqs, t; name = :chain))
+            op = [x => 0.1, y => 0.2, z => 0.3]
+            prob = SteadyStateProblem(sys, op)
+            sol_wo = solve(remake(prob; lowered_problem = nothing), NewtonRaphson())
 
-        @testset "alg=$(alg === nothing ? :default : nameof(typeof(alg)))" for alg in (
-                nothing,
-                NewtonRaphson(),
-                SSRootfind(NewtonRaphson()),
-                DynamicSS(Tsit5()),
-                SICNM(Rodas5P()),
-            )
-            sol = alg === nothing ?
-                solve(prob; abstol = 1.0e-10, reltol = 1.0e-10) :
-                solve(prob, alg; abstol = 1.0e-10, reltol = 1.0e-10)
-            @test successful_retcode(sol)
-            @test sol.prob isa SteadyStateProblem
-            @test sol.prob.f.sys === prob.f.sys
-            @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
-            @test ModelingToolkit.is_time_dependent(
-                SymbolicIndexingInterface.symbolic_container(sol)
-            )
-            @test isequal(unknowns(sol.prob.f.sys), unknowns(sys))
-            @test length(sol.u) == length(prob.u0)
-            @test sol.u ≈ sol_wo.u atol = 1.0e-7
-            @test length(sol.resid) == length(prob.u0)
-            @test maximum(abs, sol.resid) < 1.0e-7
-            @test sol[x] ≈ 1.0 atol = 1.0e-7
-            @test sol[y] ≈ 0.5 atol = 1.0e-7
-            @test sol[z] ≈ 0.5 atol = 1.0e-7
-            @test sol[w] ≈ 2.0 atol = 1.0e-7
-            rebuilt = SteadyStateProblem(sol.prob.f.sys, op)
-            @test rebuilt isa SteadyStateProblem
+            @testset "alg=$(alg === nothing ? :default : nameof(typeof(alg)))" for alg in (
+                    nothing,
+                    NewtonRaphson(),
+                    SSRootfind(NewtonRaphson()),
+                    DynamicSS(Tsit5()),
+                    SICNM(Rodas5P()),
+                )
+                sol = alg === nothing ?
+                    solve(prob; abstol = 1.0e-10, reltol = 1.0e-10) :
+                    solve(prob, alg; abstol = 1.0e-10, reltol = 1.0e-10)
+                @test successful_retcode(sol)
+                @test sol.prob isa SteadyStateProblem
+                @test sol.prob.f.sys === prob.f.sys
+                @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+                @test ModelingToolkit.is_time_dependent(
+                    SymbolicIndexingInterface.symbolic_container(sol)
+                )
+                @test isequal(unknowns(sol.prob.f.sys), unknowns(sys))
+                @test length(sol.u) == length(prob.u0)
+                @test sol.u ≈ sol_wo.u atol = 1.0e-7
+                @test length(sol.resid) == length(prob.u0)
+                @test maximum(abs, sol.resid) < 1.0e-7
+                @test sol[x] ≈ 1.0 atol = 1.0e-7
+                @test sol[y] ≈ 0.5 atol = 1.0e-7
+                @test sol[z] ≈ 0.5 atol = 1.0e-7
+                @test sol[w] ≈ 2.0 atol = 1.0e-7
+                rebuilt = SteadyStateProblem(sol.prob.f.sys, op)
+                @test rebuilt isa SteadyStateProblem
+            end
         end
     end
 
@@ -658,56 +663,58 @@ end
         end
     end
 
-    @testset "Array variables" begin
-        @variables v(t)[1:3]
-        eqs = [D(v[1]) ~ 1.0 - v[1], D(v[2]) ~ v[1] - 2.0 * v[2], D(v[3]) ~ v[2] - v[3]]
-        sys = mtkcompile(System(eqs, t; name = :arr))
-        prob = SteadyStateProblem(sys, [v => [0.1, 0.2, 0.3]])
-        sol_wo = solve(remake(prob; lowered_problem = nothing), NewtonRaphson())
+    if supports_edge_lowerings
+        @testset "Array variables" begin
+            @variables v(t)[1:3]
+            eqs = [D(v[1]) ~ 1.0 - v[1], D(v[2]) ~ v[1] - 2.0 * v[2], D(v[3]) ~ v[2] - v[3]]
+            sys = mtkcompile(System(eqs, t; name = :arr))
+            prob = SteadyStateProblem(sys, [v => [0.1, 0.2, 0.3]])
+            sol_wo = solve(remake(prob; lowered_problem = nothing), NewtonRaphson())
 
-        for sol in (solve(prob), solve(prob, NewtonRaphson()))
+            for sol in (solve(prob), solve(prob, NewtonRaphson()))
+                @test successful_retcode(sol)
+                @test sol.prob isa SteadyStateProblem
+                @test sol.prob.f.sys === prob.f.sys
+                @test sol.u isa Vector{Float64}
+                @test sol.u ≈ sol_wo.u atol = 1.0e-9
+                @test maximum(abs, sol.resid) < 1.0e-9
+                @test sol[v] ≈ [1.0, 0.5, 0.5] atol = 1.0e-9
+            end
+        end
+
+        @testset "Zero-unknown symbolic system" begin
+            @parameters c = 2.0
+            @variables x(t) y(t)
+            sys = mtkcompile(System([0 ~ x - c, y ~ 2x], t; name = :zero_unk))
+            prob = SteadyStateProblem(sys, [c => 3.0])
+
+            for sol in (solve(prob), solve(prob, NewtonRaphson()), solve(prob, SSRootfind()))
+                @test successful_retcode(sol)
+                @test sol.prob isa SteadyStateProblem
+                @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
+                @test isempty(sol.u)
+                @test sol[x] ≈ 3.0
+                @test sol[y] ≈ 6.0
+            end
+        end
+
+        @testset "Operating-point override via solve kwargs" begin
+            @parameters a = 1.0 b = 2.0
+            @variables x(t) = 1.0 y(t) = 1.0 z(t) = 1.0
+            sys = mtkcompile(
+                System([D(x) ~ a - x, D(y) ~ x - b * y, D(z) ~ y - z], t; name = :chain_kw)
+            )
+            prob = SteadyStateProblem(sys, [x => 0.1, y => 0.2, z => 0.3])
+            prob_remade = remake(prob; p = [a => 4.0, b => 2.0])
+
+            sol = solve(prob, NewtonRaphson(); p = prob_remade.p)
             @test successful_retcode(sol)
             @test sol.prob isa SteadyStateProblem
-            @test sol.prob.f.sys === prob.f.sys
-            @test sol.u isa Vector{Float64}
-            @test sol.u ≈ sol_wo.u atol = 1.0e-9
+            @test sol[x] ≈ 4.0 atol = 1.0e-9
+            @test sol[y] ≈ 2.0 atol = 1.0e-9
+            @test sol[z] ≈ 2.0 atol = 1.0e-9
             @test maximum(abs, sol.resid) < 1.0e-9
-            @test sol[v] ≈ [1.0, 0.5, 0.5] atol = 1.0e-9
         end
-    end
-
-    @testset "Zero-unknown symbolic system" begin
-        @parameters c = 2.0
-        @variables x(t) y(t)
-        sys = mtkcompile(System([0 ~ x - c, y ~ 2x], t; name = :zero_unk))
-        prob = SteadyStateProblem(sys, [c => 3.0])
-
-        for sol in (solve(prob), solve(prob, NewtonRaphson()), solve(prob, SSRootfind()))
-            @test successful_retcode(sol)
-            @test sol.prob isa SteadyStateProblem
-            @test ModelingToolkit.is_time_dependent(sol.prob.f.sys)
-            @test isempty(sol.u)
-            @test sol[x] ≈ 3.0
-            @test sol[y] ≈ 6.0
-        end
-    end
-
-    @testset "Operating-point override via solve kwargs" begin
-        @parameters a = 1.0 b = 2.0
-        @variables x(t) = 1.0 y(t) = 1.0 z(t) = 1.0
-        sys = mtkcompile(
-            System([D(x) ~ a - x, D(y) ~ x - b * y, D(z) ~ y - z], t; name = :chain_kw)
-        )
-        prob = SteadyStateProblem(sys, [x => 0.1, y => 0.2, z => 0.3])
-        prob_remade = remake(prob; p = [a => 4.0, b => 2.0])
-
-        sol = solve(prob, NewtonRaphson(); p = prob_remade.p)
-        @test successful_retcode(sol)
-        @test sol.prob isa SteadyStateProblem
-        @test sol[x] ≈ 4.0 atol = 1.0e-9
-        @test sol[y] ≈ 2.0 atol = 1.0e-9
-        @test sol[z] ≈ 2.0 atol = 1.0e-9
-        @test maximum(abs, sol.resid) < 1.0e-9
     end
 
     @testset "Failed solve preserves original problem coordinates" begin
