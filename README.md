@@ -1,9 +1,9 @@
 # SteadyStateDiffEq.jl
 
 [![Join the chat at https://julialang.zulipchat.com #sciml-bridged](https://img.shields.io/static/v1?label=Zulip&message=chat&color=9558b2&labelColor=389826)](https://julialang.zulipchat.com/#narrow/stream/279055-sciml-bridged)
-[![Build Status](https://github.com/SciML/SteadyStateDiffEq.jl/workflows/Tests/badge.svg)](https://github.com/SciML/SteadyStateDiffEq.jl/actions?query=workflow%3ATests)
+[![Build Status](https://github.com/SciML/SteadyStateDiffEq.jl/workflows/Tests/badge.svg)](https://github.com/SciML/SteadyStateDiffEq.jl/actions/workflows/Tests.yml)
 [![Coverage Status](https://coveralls.io/repos/SciML/SteadyStateDiffEq.jl/badge.svg?branch=master&service=github)](https://coveralls.io/github/SciML/SteadyStateDiffEq.jl?branch=master)
-[![codecov.io](http://codecov.io/github/SciML/SteadyStateDiffEq.jl/coverage.svg?branch=master)](http://codecov.io/github/SciML/SteadyStateDiffEq.jl?branch=master)
+[![codecov.io](https://codecov.io/gh/SciML/SteadyStateDiffEq.jl/coverage.svg?branch=master)](https://codecov.io/gh/SciML/SteadyStateDiffEq.jl?branch=master)
 
 SteadyStateDiffEq.jl is a component package in the DifferentialEquations ecosystem.
 It holds the steady state solvers for differential equations.
