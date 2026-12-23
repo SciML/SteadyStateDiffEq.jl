@@ -37,9 +37,10 @@ function __lifted_state(prob::SteadyStateProblem, lowsol)
         end
         u = similar(prob.u0, T)
         copyto!(u, u_raw)
-        return u
+        # `similar` of an immutable array is mutable; broadcast restores the type of `u0`.
+        return ((_, x) -> x).(prob.u0, u)
     end
-    return u_raw
+    return prob.u0 isa Number ? only(u_raw) : u_raw
 end
 
 function __steady_state_residual(prob::SteadyStateProblem, u)

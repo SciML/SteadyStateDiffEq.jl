@@ -3,6 +3,8 @@ using SteadyStateDiffEq: SymbolicIndexingInterface
 using ModelingToolkit
 using ModelingToolkit: t_nounits as t, D_nounits as D
 using SCCNonlinearSolve: SCCAlg
+using StaticArrays: MVector, SMatrix, SVector
+using .SymbolicIndexingInterface: SymbolCache
 using NonlinearSolve.NonlinearSolveBase: AbsNormSafeTerminationMode
 using SciMLBase: HomotopyProblem, LinearProblem, NonlinearProblem, SCCNonlinearProblem,
     SteadyStateSolution, step!
@@ -714,6 +716,29 @@ end
             @test sol[y] ≈ 2.0 atol = 1.0e-9
             @test sol[z] ≈ 2.0 atol = 1.0e-9
             @test maximum(abs, sol.resid) < 1.0e-9
+        end
+    end
+
+    @testset "$(typeof(u0)) state" for (u0, syms) in (
+            (0.0, [:x]), (SVector(0.0, 0.0), [:x, :y]), (SVector(0, 0), [:x, :y]),
+            (SMatrix{2, 2}(zeros(4)), [:x, :y, :z, :w]), (MVector(0.0, 0.0), [:x, :y]),
+        )
+        target = u0 isa Number ? 3.0 : oftype(float(u0), eachindex(u0))
+        lowered = NonlinearProblem(
+            NonlinearFunction((u, p) -> target - u; sys = SymbolCache(syms)), u0
+        )
+        prob = SteadyStateProblem(
+            ODEFunction((u, p, t) -> target - u; sys = SymbolCache(syms, nothing, :t)), u0;
+            lowered_problem = lowered
+        )
+
+        for alg in (NewtonRaphson(), SSRootfind())
+            sol = solve(prob, alg)
+            @test successful_retcode(sol)
+            @test typeof(sol.u) === typeof(target)
+            @test sol.u ≈ target
+            @test typeof(sol.resid) === typeof(target)
+            @test sol[:x] ≈ first(target)
         end
     end
 
