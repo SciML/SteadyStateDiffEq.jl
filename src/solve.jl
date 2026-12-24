@@ -5,6 +5,88 @@ function __build_ssrootfind_solution(prob, nlsol)
     )
 end
 
+function __can_lift_lowered_solution(prob::SteadyStateProblem, lowsol)
+    syms = SymbolicIndexingInterface.variable_symbols(prob)
+    if isempty(syms)
+        return SciMLBase.has_sys(prob.f) &&
+            (prob.u0 === nothing || isempty(prob.u0)) &&
+            (lowsol.u === nothing || isempty(lowsol.u))
+    end
+    return all(
+        s -> SymbolicIndexingInterface.is_variable(lowsol, s) ||
+            SymbolicIndexingInterface.is_observed(lowsol, s),
+        syms
+    )
+end
+
+function __lifted_state(prob::SteadyStateProblem, lowsol)
+    syms = SymbolicIndexingInterface.variable_symbols(prob)
+    if isempty(syms)
+        return prob.u0 === nothing ? Float64[] : copy(prob.u0)
+    end
+    u_raw = SymbolicIndexingInterface.getu(lowsol, syms)(lowsol)
+    if prob.u0 isa AbstractArray
+        T = isempty(u_raw) ? eltype(prob.u0) :
+            mapreduce(typeof, promote_type, u_raw; init = eltype(prob.u0))
+        if u_raw isa AbstractArray && eltype(u_raw) === T &&
+                size(u_raw) == size(prob.u0) && typeof(u_raw) === typeof(prob.u0)
+            return u_raw
+        end
+        if prob.u0 isa Array
+            return reshape(collect(T, u_raw), size(prob.u0))
+        end
+        u = similar(prob.u0, T)
+        copyto!(u, u_raw)
+        # `similar` of an immutable array is mutable; broadcast restores the type of `u0`.
+        return ((_, x) -> x).(prob.u0, u)
+    end
+    return prob.u0 isa Number ? only(u_raw) : u_raw
+end
+
+function __steady_state_residual(prob::SteadyStateProblem, u)
+    prob.u0 === nothing && return nothing
+    t = SymbolicIndexingInterface.current_time(prob)
+    if isinplace(prob)
+        resid = similar(u)
+        prob.f(resid, u, prob.p, t)
+        return resid
+    else
+        return prob.f(u, prob.p, t)
+    end
+end
+
+# Re-express a lowered solution in `prob`'s coordinates when `prob`'s unknowns are
+# symbolically indexed by `lowsol`, falling back to `fallback_prob` for manual
+# non-symbolic lowerings.
+function __rebuild_lowered_solution(
+        prob::SteadyStateProblem, fallback_prob, lowsol, alg = lowsol.alg;
+        save_idxs = nothing
+    )
+    trace = hasproperty(lowsol, :trace) ? lowsol.trace : nothing
+    if !__can_lift_lowered_solution(prob, lowsol)
+        save_idxs === nothing && alg === lowsol.alg && return lowsol
+        u = save_idxs === nothing ? lowsol.u : lowsol.u[save_idxs]
+        resid = save_idxs === nothing || lowsol.resid === nothing ? lowsol.resid :
+            lowsol.resid[save_idxs]
+        return SciMLBase.build_solution(
+            fallback_prob, alg, u, resid;
+            lowsol.retcode, lowsol.stats, lowsol.left, lowsol.right,
+            trace, original = lowsol
+        )
+    end
+    u = __lifted_state(prob, lowsol)
+    resid = __steady_state_residual(prob, u)
+    if save_idxs !== nothing
+        u = u[save_idxs]
+        resid = resid === nothing ? nothing : resid[save_idxs]
+    end
+    return SciMLBase.build_solution(
+        prob, alg, u, resid;
+        lowsol.retcode, lowsol.stats, lowsol.left, lowsol.right,
+        trace, original = lowsol
+    )
+end
+
 function SciMLBase.__solve(
         prob::SciMLBase.AbstractSteadyStateProblem, alg::SSRootfind,
         args...; kwargs...
@@ -15,18 +97,13 @@ function SciMLBase.__solve(
         # The nonlinear solve pipeline injects `alias`/`verbose` as nonlinear
         # specifier types, which `LinearProblem` blocks in the SCC solve do not
         # understand.
-        fwd = (; (n => v for (n, v) in pairs(kwargs) if n !== :alias && n !== :verbose)...)
+        fwd = __without_keys(kwargs, :alias, :verbose)
     end
     nlsol = solve(nlprob, alg.alg, args...; fwd...)
-    # A stored `lowered_problem` (e.g. an `SCCNonlinearProblem`) solves in the
-    # lowering's own state ordering, so its solution is expressed on the
-    # lowering rather than the steady-state problem.
-    solprob = if prob isa SteadyStateProblem && prob.lowered_problem !== nothing
-        nlprob
-    else
-        prob
+    if prob isa SteadyStateProblem && prob.lowered_problem !== nothing
+        return __rebuild_lowered_solution(prob, nlprob, nlsol, SSRootfind(nlsol.alg))
     end
-    return __build_ssrootfind_solution(solprob, nlsol)
+    return __build_ssrootfind_solution(prob, nlsol)
 end
 
 # An SCCNonlinearProblem has no top-level `u0`/`kwargs` fields, so it cannot go
@@ -109,11 +186,15 @@ end
 
 # A `SteadyStateProblem` that records an `SCCNonlinearProblem` lowering `lp` is
 # solved block-sequentially in the lowering's ordering instead of one
-# monolithic integration.
+# monolithic integration, then re-expressed on `prob` when symbolic lifting is
+# available.
 function __solve_scc_lowering(
         prob, lp, alg, args...; save_idxs = nothing, kwargs...
     )
     sccsol = solve(lp, alg, args...; kwargs...)
+    if prob isa SteadyStateProblem
+        return __rebuild_lowered_solution(prob, lp, sccsol, sccsol.alg; save_idxs)
+    end
     save_idxs === nothing && return sccsol
     return SciMLBase.build_solution(
         lp, sccsol.alg, sccsol.u[save_idxs], sccsol.resid[save_idxs];
@@ -121,22 +202,21 @@ function __solve_scc_lowering(
     )
 end
 
-# A `SteadyStateProblem`'s stored SCC lowering materializes through
-# `SciMLBase.NonlinearProblem(prob)` during `solve`. When it is an
-# `SCCNonlinearProblem`, the generic nonlinear-solve path re-dispatches
-# `__solve` on it and the fallbacks try to convert it back via `prob.u0` — a
-# field it does not have — so the lowering goes through its own `solve`
-# dispatch instead, which routes bare and `AbstractNonlinearAlgorithm` solves
-# to the SCC solver (`SCCNonlinearSolve.jl`, loaded downstream). Algorithms
-# that do not lower to a nonlinear solve (`DynamicSS`, ODE algorithms) keep
-# their own `__solve` dispatch; non-SCC lowerings keep the upstream path
-# verbatim via `invoke`.
+# A `SteadyStateProblem`'s stored lowering materializes through
+# `SciMLBase.NonlinearProblem(prob)` during `solve` (an `SCCNonlinearProblem` or
+# compiled `NonlinearProblem`). Solving the lowering directly avoids upstream
+# `prob.u0` conversion failures on `SCCNonlinearProblem` and lets us lift the
+# lowered solution back into the original `SteadyStateProblem`'s coordinates
+# when symbolic variable mapping is available. Algorithms that do not lower to a
+# nonlinear solve (`DynamicSS`, ODE algorithms) and problems without a lowering
+# keep the upstream path verbatim via `invoke`.
 function SciMLBase.solve(prob::SteadyStateProblem, args...; kwargs...)
     alg = isempty(args) ? nothing : first(args)
     alg === nothing && (alg = get(kwargs, :alg, nothing))
     alg === nothing && prob.kwargs !== nothing &&
         (alg = get(prob.kwargs, :alg, nothing))
-    if alg !== nothing && !(alg isa SciMLBase.AbstractNonlinearAlgorithm)
+    if prob.lowered_problem === nothing ||
+            (alg !== nothing && !(alg isa SciMLBase.AbstractNonlinearAlgorithm))
         return invoke(
             solve, Tuple{SciMLBase.AbstractNonlinearProblem, Vararg{Any}},
             prob, args...; kwargs...
@@ -147,11 +227,16 @@ function SciMLBase.solve(prob::SteadyStateProblem, args...; kwargs...)
     # callable `lowered_problem` sees the updated operating point.
     _prob = NonlinearSolveBase.get_concrete_problem(prob; kwargs...)
     nlprob = NonlinearProblem(_prob)
-    nlprob isa SciMLBase.SCCNonlinearProblem && return solve(nlprob, args...; kwargs...)
-    return invoke(
-        solve, Tuple{SciMLBase.AbstractNonlinearProblem, Vararg{Any}},
-        _prob, args...; kwargs...
-    )
+    fwd = __without_keys(kwargs, :u0, :p)
+    if _prob.kwargs !== nothing && !isempty(_prob.kwargs)
+        fwd = merge(values(_prob.kwargs), fwd)
+    end
+    lowsol = if isempty(args) && alg !== nothing
+        solve(nlprob, alg; __without_keys(fwd, :alg)...)
+    else
+        solve(nlprob, args...; fwd...)
+    end
+    return __rebuild_lowered_solution(_prob, nlprob, lowsol)
 end
 
 # `init(prob, ::DynamicSS/SICNM)` returns one of these caches; `solve!` finishes
