@@ -56,6 +56,26 @@ end
     @test du ≈ [0, 0] atol = 1.0e-6
 end
 
+# https://github.com/SciML/SteadyStateDiffEq.jl/issues/186
+@testset "DynamicSS preserves specialization" begin
+    Auto, No, Full = SciMLBase.AutoSpecialize, SciMLBase.NoSpecialize, SciMLBase.FullSpecialize
+    function spec(prob)
+        sol = solve(prob, DynamicSS(Rodas5P()))
+        @test SciMLBase.successful_retcode(sol.retcode)
+        return SciMLBase.specialization(sol.original.prob.f)
+    end
+
+    ode(S) = SteadyStateProblem(ODEFunction{true, S}(f), u0)
+    @test spec(ode(Auto)) === Auto
+    @test spec(ode(No)) === No
+    @test spec(ode(Full)) === Full
+
+    nl(S) = NonlinearProblem(NonlinearFunction{false, S}((u, p) -> [2 - 2u[1], u[1] - 4u[2]]), u0)
+    @test spec(nl(Auto)) === Auto
+    @test spec(nl(No)) === No
+    @test spec(nl(Full)) === Full
+end
+
 # Float32
 u0 = [0.0f0, 0.0f0]
 
