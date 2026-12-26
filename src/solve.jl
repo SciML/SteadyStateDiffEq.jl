@@ -640,7 +640,6 @@ function __sicnm_ode_setup(
     haskey(kwargs, :callback) && (callback = CallbackSet(callback, kwargs[:callback]))
     haskey(odesolve_kwargs, :callback) &&
         (callback = CallbackSet(callback, odesolve_kwargs[:callback]))
-    kwargs = pairs(__without_verbose(kwargs))
 
     # The transient trajectory of the continuous-Newton flow is irrelevant — only
     # the steady state (where g(y) = 0) matters, and it is pinned down by the
