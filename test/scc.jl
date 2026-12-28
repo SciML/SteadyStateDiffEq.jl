@@ -4,7 +4,7 @@ using ModelingToolkit
 using ModelingToolkit: t_nounits as t, D_nounits as D
 using SCCNonlinearSolve: SCCAlg
 using StaticArrays: MVector, SMatrix, SVector
-using .SymbolicIndexingInterface: SymbolCache
+using .SymbolicIndexingInterface: SymbolCache, parameter_values, state_values
 using NonlinearSolve.NonlinearSolveBase: AbsNormSafeTerminationMode
 using SciMLBase: HomotopyProblem, LinearProblem, NonlinearProblem, SCCNonlinearProblem,
     SteadyStateSolution, step!
@@ -207,6 +207,109 @@ end
         sol = solve(prob, SICNM(Rodas5P()))
         @test !successful_retcode(sol)
         @test sol.prob === prob
+    end
+end
+
+@testset "solve-time u0 and p overrides for SCCNonlinearProblem" begin
+    tol = (; abstol = 1.0e-10, reltol = 1.0e-10)
+    kblock(p) = NonlinearProblem(
+        NonlinearFunction(
+            (u, p) -> [p[1] - u[1]]; sys = SymbolCache([:x], [:k])
+        ), [0.0], p
+    )
+    xblock(u0) = NonlinearProblem((u, p) -> [u[1] - u[1]^3], [u0])
+    yblock(u0) = NonlinearProblem((u, p) -> [4u[1] - u[1]^3], [u0])
+
+    @testset "alg=$(nameof(typeof(alg)))" for alg in (
+            SSRootfind(NewtonRaphson()), DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        p = [1.0]
+        prob = SCCNonlinearProblem(
+            (kblock(p),), (Returns(nothing),), p, true;
+            sys = SymbolCache([:x], [:k])
+        )
+        sol = solve(prob, alg; p = [3.0], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [3] atol = 1.0e-6
+        @test parameter_values(sol.prob) == [3.0]
+        @test parameter_values(prob) == [1.0]
+
+        prob = SCCNonlinearProblem(
+            (xblock(0.8), yblock(1.5)), (Returns(nothing), Returns(nothing)),
+            nothing, true; sys = SymbolCache([:x, :y], [])
+        )
+        sol = solve(prob, alg; u0 = [-0.8, -1.5], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1, -2] atol = 1.0e-6
+        @test state_values(prob.probs[1]) == [0.8]
+        @test state_values(prob.probs[2]) == [1.5]
+        @test state_values(sol.prob.probs[1]) == [-0.8]
+        @test state_values(sol.prob.probs[2]) == [-1.5]
+    end
+
+    @testset "unaliased parameters reach DynamicSS and SICNM blocks" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        prob = SCCNonlinearProblem(
+            (kblock([1.0]),), (Returns(nothing),), [1.0], false;
+            sys = SymbolCache([:x], [:k])
+        )
+        sol = solve(prob, alg; p = [3.0], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [3] atol = 1.0e-6
+        @test parameter_values(prob) == [1.0]
+    end
+end
+
+@testset "stateless and empty SCC blocks" begin
+    @testset "alg=$(nameof(typeof(alg)))" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        for iip in (false, true)
+            counter = Ref(0)
+            blk = if iip
+                NonlinearProblem(
+                    NonlinearFunction(
+                        (res, u, p) -> (counter[] += 1; res .= [1.0]);
+                        resid_prototype = [0.0]
+                    ), Float64[]
+                )
+            else
+                NonlinearProblem(
+                    NonlinearFunction(
+                        (u, p) -> (counter[] += 1; [1.0]); resid_prototype = [0.0]
+                    ), Float64[]
+                )
+            end
+            prob = SCCNonlinearProblem((blk,), (Returns(nothing),))
+            counter[] = 0
+            @test_throws DimensionMismatch solve(prob, alg)
+            @test counter[] > 0
+        end
+
+        counter = Ref(0)
+        blk = NonlinearProblem(
+            NonlinearFunction(
+                (u, p) -> (counter[] += 1; Float64[]); resid_prototype = Float64[]
+            ), Float64[]
+        )
+        prob = SCCNonlinearProblem((blk,), (Returns(nothing),))
+        counter[] = 0
+        sol = solve(prob, alg)
+        @test successful_retcode(sol)
+        @test counter[] > 0
+
+        lblk() = LinearProblem(zeros(0, 0), Float64[]; u0 = Float64[])
+        sol = solve(SCCNonlinearProblem((lblk(),), (Returns(nothing),)), alg)
+        @test successful_retcode(sol)
+        @test sol.u == Float64[]
+        prob = SCCNonlinearProblem(
+            (lblk(), LinearProblem([2.0;;], [4.0]; u0 = [0.0])),
+            (Returns(nothing), Returns(nothing))
+        )
+        sol = solve(prob, alg)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [2.0]
     end
 end
 
