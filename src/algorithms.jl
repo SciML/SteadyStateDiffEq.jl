@@ -87,11 +87,12 @@ nonlinear solver.
 An `SCCNonlinearProblem` can also be solved directly: it is forwarded to `alg`
 unchanged after any solve-time `u0` or aliased `p` override is applied with
 `remake`, preserving its decomposition into linear and nonlinear blocks. This
-requires the SCC solver implementation from `SCCNonlinearSolve.jl` to be loaded (it is a
-dependency of `NonlinearSolve.jl` and `ModelingToolkit.jl`); `alg` may be
-`nothing` or a nonlinear solver algorithm (wrapped in `SCCNonlinearSolve.SCCAlg`
-automatically), or an `SCCAlg` configured with separate linear and nonlinear
-block solvers.
+requires the SCC solver implementation from `SCCNonlinearSolve.jl` to be loaded,
+for example with `using SCCNonlinearSolve` (`ModelingToolkit.jl` also loads it);
+`alg` may be `nothing` or a nonlinear solver algorithm (wrapped in
+`SCCNonlinearSolve.SCCAlg` automatically), or an `SCCAlg` configured with separate
+linear and nonlinear block solvers. A solve-time `p` override requires aliased
+parameters; for an unaliased problem, remake it with updated subproblems instead.
 
 A `SteadyStateProblem` that records a `lowered_problem` (for example the SCC
 decomposition stored by `ModelingToolkit`) is solved through that lowering;

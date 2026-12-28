@@ -129,6 +129,15 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::SSRootfind,
         args...; kwargs...
     )
+    if get(kwargs, :p, nothing) !== nothing && prob.parameters_alias === Val(false)
+        throw(
+            ArgumentError(
+                "`parameters_alias` is `false` for the given `SCCNonlinearProblem`; " *
+                    "`SSRootfind` cannot forward solve-time parameters to independently " *
+                    "owned block parameters. Remake the problem with updated `probs` instead."
+            )
+        )
+    end
     prob, kwargs = __scc_apply_overrides(prob; kwargs...)
     nlsol = solve(prob, alg.alg, args...; kwargs...)
     return __build_ssrootfind_solution(prob, nlsol)

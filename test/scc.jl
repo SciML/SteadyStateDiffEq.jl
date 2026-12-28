@@ -259,6 +259,19 @@ end
         @test sol.u ≈ [3] atol = 1.0e-6
         @test parameter_values(prob) == [1.0]
     end
+
+    @testset "unaliased parameter overrides are rejected for SSRootfind" begin
+        prob = SCCNonlinearProblem(
+            (kblock([1.0]),), (Returns(nothing),), [1.0], false;
+            sys = SymbolCache([:x], [:k])
+        )
+        sol = solve(prob, SSRootfind(NewtonRaphson()); tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [1] atol = 1.0e-6
+        @test_throws ArgumentError solve(
+            prob, SSRootfind(NewtonRaphson()); p = [3.0], tol...
+        )
+    end
 end
 
 @testset "stateless and empty SCC blocks" begin
