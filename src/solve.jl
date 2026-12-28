@@ -29,6 +29,13 @@ end
 # Solve-time `u0`/`p` go through `remake`, which chunks `u0` into the blocks and
 # enforces `parameters_alias`; the solve then runs on the updated problem.
 function __scc_apply_overrides(prob; u0 = nothing, p = nothing, kwargs...)
+    if prob isa SciMLBase.SCCNonlinearProblem && p !== nothing &&
+            prob.parameters_alias === Val(false)
+        # Unaliased blocks own their parameters, so `p` goes to each block's
+        # solve rather than through the SCC-level `remake`.
+        kwargs = (; kwargs..., p)
+        p = nothing
+    end
     if u0 !== nothing || p !== nothing
         prob = remake(prob; u0 = u0 === nothing ? missing : u0, p = p === nothing ? missing : p)
     end
@@ -266,7 +273,7 @@ function SCCSavedProblem(prob::SciMLBase.SCCSteadyStateProblem, idxs)
     )
 end
 
-__saved_positions(w::SCCSavedProblem) = w.idxs isa Integer ? (w.idxs,) : w.idxs
+__saved_positions(w::SCCSavedProblem) = w.idxs isa Integer ? [w.idxs] : w.idxs
 
 function SymbolicIndexingInterface.state_values(w::SCCSavedProblem)
     states = state_values(w.prob)

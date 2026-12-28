@@ -552,6 +552,16 @@ end
         @test_throws ErrorException re[:x]
         @test SymbolicIndexingInterface.getu(saved.prob, :y)(saved.prob) ==
             SymbolicIndexingInterface.getu(prob, :y)(prob)
+
+        scalar = solve(prob, alg; save_idxs = :y)
+        @test scalar.u == 2
+        @test solve(scalar.prob, alg; save_idxs = :y).u == 2
+        for sel in ([:y], [1])
+            re = solve(scalar.prob, alg; save_idxs = sel)
+            @test re.u == [2]
+            @test re.resid == [0]
+            @test re[:y] == 2
+        end
     end
 end
 
@@ -714,6 +724,17 @@ end
             nlsol = solve(nlprob, alg; p = [3.0], tol...)
             @test nlsol.u ≈ [3] atol = 1.0e-6
             @test parameter_values(nlsol.prob) == [3.0]
+        end
+
+        if alg isa Union{DynamicSS, SICNM}
+            unaliased = SCCNonlinearProblem(
+                (kblock([1.0]),), (Returns(nothing),), [1.0], false;
+                sys = SymbolicIndexingInterface.SymbolCache([:x], [:k])
+            )
+            @test solve(unaliased, alg; tol...).u ≈ [1] atol = 1.0e-6
+            sol = solve(unaliased, alg; p = [3.0], tol...)
+            @test successful_retcode(sol)
+            @test sol.u ≈ [3] atol = 1.0e-6
         end
 
         for prob in mkblocks()
