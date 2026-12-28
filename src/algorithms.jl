@@ -85,9 +85,9 @@ Solve a steady-state problem by converting it to a `NonlinearProblem` and callin
 nonlinear solver.
 
 An `SCCNonlinearProblem` can also be solved directly: it is forwarded to `alg`
-unchanged after any solve-time `u0` or `p` override is applied with `remake`,
-preserving its decomposition into linear and nonlinear blocks. This requires the
-SCC solver implementation from `SCCNonlinearSolve.jl` to be loaded (it is a
+unchanged after any solve-time `u0` or aliased `p` override is applied with
+`remake`, preserving its decomposition into linear and nonlinear blocks. This
+requires the SCC solver implementation from `SCCNonlinearSolve.jl` to be loaded (it is a
 dependency of `NonlinearSolve.jl` and `ModelingToolkit.jl`); `alg` may be
 `nothing` or a nonlinear solver algorithm (wrapped in `SCCNonlinearSolve.SCCAlg`
 automatically), or an `SCCAlg` configured with separate linear and nonlinear
@@ -154,7 +154,8 @@ are solved directly, and the remaining blocks are integrated to steady state by
 nonlinear block's residual to be attracting under its own pseudo-transient
 dynamics, not a globally attracting concatenated field. A block with no states
 is not integrated; its residual is evaluated once and must be empty. Solve-time
-`u0` and `p` overrides are applied before the blocks are solved. A
+`u0` and aliased `p` overrides are applied before the blocks are solved; for
+an unaliased problem, `p` is forwarded to the block solves as before. A
 `SteadyStateProblem` that records an `SCCNonlinearProblem` as its
 `lowered_problem` (for example one built by `ModelingToolkit`) takes the same
 sequential solve; when the problem
@@ -261,8 +262,9 @@ are solved directly, and the remaining blocks each run their own SICNM
 continuous-Newton flow on the block residual — so convergence only requires each
 nonlinear block to be tractable for SICNM on its own, not the concatenated
 system. A block with no states does not run a Newton flow; its residual is
-evaluated once and must be empty. Solve-time `u0` and `p` overrides are applied
-before the blocks are solved. A `SteadyStateProblem` that records an
+evaluated once and must be empty. Solve-time `u0` and aliased `p` overrides are
+applied before the blocks are solved; for an unaliased problem, `p` is
+forwarded to the block solves as before. A `SteadyStateProblem` that records an
 `SCCNonlinearProblem` as its `lowered_problem` (for example one built by
 `ModelingToolkit`) takes the same sequential solve; when the problem has
 symbolic variables resolved by the

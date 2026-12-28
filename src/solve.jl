@@ -212,8 +212,8 @@ function SciMLBase.solve(
         sols = (sols..., _sol)
     end
 
-    u = isempty(sols) ? Float64[] : vcat(map(sol -> sol.u, sols)...)
-    resid = isempty(sols) ? Float64[] : vcat(map(sol -> sol.resid, sols)...)
+    u = vcat(map(sol -> sol.u, sols)...)
+    resid = vcat(map(sol -> sol.resid, sols)...)
     retcode = SciMLBase.ReturnCode.Success
     for s in sols
         if !SciMLBase.successful_retcode(s)
