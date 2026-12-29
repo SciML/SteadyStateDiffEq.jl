@@ -247,6 +247,48 @@ end
         @test state_values(sol.prob.probs[2]) == [-1.5]
     end
 
+    @testset "repeated aliased parameter overrides with explicitfuns! callback" for alg in (
+            SSRootfind(NewtonRaphson()), DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        make_cb_prob(p) = SCCNonlinearProblem(
+            (
+                NonlinearProblem((u, p) -> [p[1] - u[1]], [0.0], p),
+                NonlinearProblem((u, p) -> [2 * p[2] - u[1]], [0.0], p),
+            ),
+            (Returns(nothing), (p, sols) -> (p[2] = sols[1].u[1]; nothing)),
+            p, true
+        )
+        prob = make_cb_prob([1.0, 0.0])
+        for k in (3.0, 7.0, 3.0)
+            sol = solve(prob, alg; p = [k, 0.0], tol...)
+            fresh = solve(make_cb_prob([k, 0.0]), alg; tol...)
+            @test successful_retcode(sol)
+            @test successful_retcode(fresh)
+            @test sol.u ≈ [k, 2k] atol = 1.0e-6
+            @test sol.u ≈ fresh.u atol = 1.0e-6
+            @test parameter_values(sol.prob)[1] == k
+        end
+        @test parameter_values(prob) == [1.0, 0.0]
+        @test state_values(prob.probs[1]) == [0.0]
+        @test state_values(prob.probs[2]) == [0.0]
+    end
+
+    @testset "unaliased u0 overrides" for alg in (
+            SSRootfind(NewtonRaphson()), DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        prob = SCCNonlinearProblem(
+            (xblock(0.8), yblock(1.5)), (Returns(nothing), Returns(nothing)),
+            [1.0], false; sys = SymbolCache([:x, :y], [:k])
+        )
+        sol = solve(prob, alg; u0 = [-0.8, -1.5], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1, -2] atol = 1.0e-6
+        @test state_values(prob.probs[1]) == [0.8]
+        @test state_values(prob.probs[2]) == [1.5]
+        @test state_values(sol.prob.probs[1]) == [-0.8]
+        @test state_values(sol.prob.probs[2]) == [-1.5]
+    end
+
     @testset "unaliased parameters reach DynamicSS and SICNM blocks" for alg in (
             DynamicSS(Rodas5P()), SICNM(Rodas5P()),
         )
@@ -311,6 +353,34 @@ end
         sol = solve(prob, alg)
         @test successful_retcode(sol)
         @test counter[] > 0
+
+        counter = Ref(0)
+        blk = NonlinearProblem(
+            NonlinearFunction(
+                (res, u, p) -> (counter[] += 1; nothing)
+            ), Float64[]
+        )
+        prob = SCCNonlinearProblem((blk,), (Returns(nothing),))
+        counter[] = 0
+        sol = solve(prob, alg)
+        @test successful_retcode(sol)
+        @test counter[] == 1
+
+        λ_seen = Ref(NaN)
+        hblk_empty = HomotopyProblem(
+            (u, p, λ) -> (λ_seen[] = λ; Float64[]), Float64[]
+        )
+        sol = solve(SCCNonlinearProblem((hblk_empty,), (Returns(nothing),)), alg)
+        @test successful_retcode(sol)
+        @test sol.u == Float64[]
+        @test λ_seen[] == last(hblk_empty.λspan)
+
+        hblk_nonempty = HomotopyProblem(
+            (u, p, λ) -> [λ], Float64[]
+        )
+        @test_throws DimensionMismatch solve(
+            SCCNonlinearProblem((hblk_nonempty,), (Returns(nothing),)), alg
+        )
 
         lblk() = LinearProblem(zeros(0, 0), Float64[]; u0 = Float64[])
         sol = solve(SCCNonlinearProblem((lblk(),), (Returns(nothing),)), alg)
