@@ -134,9 +134,10 @@ function __scc_apply_overrides(prob; u0 = nothing, p = nothing, kwargs...)
     forward_u0 = u0 !== nothing && !__scc_full_u0(prob, u0)
     forward_p = p !== nothing && prob.parameters_alias === Val(false)
     if p !== nothing && eltype(p) <: Pair
-        paired_block_seed = forward_u0 && eltype(u0) <: Pair && !isempty(u0) &&
+        whole_symbolic_seed = u0 !== nothing && !forward_u0 && eltype(u0) <: Pair
+        block_p = !whole_symbolic_seed && !isempty(p) &&
             __scc_resolves_block_map(SymbolicIndexingInterface.parameter_index, prob, p)
-        forward_p |= paired_block_seed ||
+        forward_p |= block_p ||
             !__scc_resolves_map(SymbolicIndexingInterface.parameter_index, prob, p)
     end
     if forward_p

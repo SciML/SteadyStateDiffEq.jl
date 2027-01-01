@@ -344,6 +344,40 @@ end
         @test sol.u ≈ [-1, -1] atol = 1.0e-6
     end
 
+    @testset "aliased standalone parameter maps use block indices" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        p = [1.0, 1.0]
+        block = NonlinearProblem(
+            NonlinearFunction((u, p) -> [p[2] - u[1]]; sys = SymbolCache([:x], [:j, :k])),
+            [0.0], p
+        )
+        prob = SCCNonlinearProblem(
+            (block,), (Returns(nothing),), p, true; sys = SymbolCache([:x], [:k, :j])
+        )
+        override = [:k => 3.0]
+        direct = solve(block, alg; p = override, tol...)
+        @test successful_retcode(direct)
+        for seed in (nothing, [0.0], Pair{Symbol, Float64}[])
+            sol = solve(prob, alg; u0 = seed, p = override, tol...)
+            @test successful_retcode(sol)
+            @test sol.u ≈ [3] atol = 1.0e-6
+            @test sol.u ≈ direct.u
+        end
+        @test parameter_values(prob) == [1.0, 1.0]
+
+        explicit = solve(remake(prob; p = override), alg; tol...)
+        @test successful_retcode(explicit)
+        @test explicit.u ≈ [1] atol = 1.0e-6
+
+        outer_only = SCCNonlinearProblem(
+            (block,), (Returns(nothing),), p, true; sys = SymbolCache([:x], [:j, :outer])
+        )
+        sol = solve(outer_only, alg; p = [:outer => 3.0], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [3] atol = 1.0e-6
+    end
+
     @testset "symbolic block seeds take precedence over SCC names" for alg in (
             DynamicSS(Rodas5P()), SICNM(Rodas5P()),
         )
@@ -395,6 +429,13 @@ end
         @test sol.u ≈ [-1] atol = 1.0e-6
         @test sol.u ≈ direct.u ≈ full.u
         @test parameter_values(prob) == [0.8, 0.8]
+
+        outer_seed = SCCNonlinearProblem(
+            (block,), (Returns(nothing),), p, true; sys = SymbolCache([:whole], [:k, :j])
+        )
+        sol = solve(outer_seed, alg; u0 = [:whole => :k], p = overrides.p, tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1] atol = 1.0e-6
     end
 
     @testset "empty symbolic seed maps preserve block seeds" for alg in (

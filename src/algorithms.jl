@@ -153,13 +153,15 @@ are solved directly, and the remaining blocks are integrated to steady state by
 nonlinear block's residual to be attracting under its own pseudo-transient
 dynamics, not a globally attracting concatenated field. Without an override
 that supplies a state, a stateless block is evaluated once and its residual
-must be empty. Solve-time full-system `u0` and aliased `p` overrides are applied before the blocks are
-solved. Block-local overrides and unaliased `p` are forwarded to the nonlinear
+must be empty. Solve-time full-system `u0` and aliased `p` overrides are applied
+before the blocks are solved. Block-local overrides and unaliased `p` are forwarded to the nonlinear
 block solves. A symbolic `u0` map whose keys all name nonlinear block variables
 is interpreted by the blocks, even when those keys also name whole-system
 variables. A symbolic parameter map that resolves in the blocks is forwarded
-with a block-local symbolic seed. Use `remake(prob; u0 = ..., p = ...)` before
-calling `solve` to select the whole-system interpretation explicitly.
+for standalone parameter overrides and block-local seeds. An outer-only symbolic
+seed and its aliased parameter map use the whole-system provider when both
+resolve there.
+Use `remake(prob; u0 = ..., p = ...)` to select whole-system lookup explicitly.
 A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering
 (for example one built by `ModelingToolkit`) takes the same sequential solve.
 When the lowering resolves the original problem's symbolic variables, the solution is
@@ -265,14 +267,15 @@ are solved directly, and the remaining blocks each run their own SICNM
 continuous-Newton flow on the block residual — so convergence only requires each
 nonlinear block to be tractable for SICNM on its own, not the concatenated
 system. Without an override that supplies a state, a stateless block is
-evaluated once and its residual must be empty. Solve-time full-system `u0` and aliased `p`
-overrides are applied before the blocks are solved. Block-local overrides and
+evaluated once and its residual must be empty. Solve-time full-system `u0` and
+aliased `p` overrides are applied before the blocks are solved. Block-local overrides and
 unaliased `p` are forwarded to the nonlinear block solves.
 A symbolic `u0` map whose keys all name nonlinear block variables is interpreted
 by the blocks, even when those keys also name whole-system variables. A symbolic
-parameter map that resolves in the blocks is forwarded with a block-local
-symbolic seed. Use `remake(prob; u0 = ..., p = ...)` before calling `solve` to
-select the whole-system interpretation explicitly.
+parameter map that resolves in the blocks is forwarded for standalone parameter
+overrides and block-local seeds. An outer-only symbolic seed and its aliased
+parameter map use the whole-system provider when both resolve there. Use
+`remake(prob; u0 = ..., p = ...)` to select whole-system lookup explicitly.
 A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering (for example one
 built by `ModelingToolkit`) takes the same sequential solve. When the lowering
 resolves the original problem's symbolic variables, the solution is re-expressed
