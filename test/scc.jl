@@ -210,6 +210,16 @@ end
     end
 end
 
+struct TestSCCParameterForwarding <: SciMLBase.AbstractNonlinearAlgorithm end
+
+function SciMLBase.solve(
+        prob::SCCNonlinearProblem, ::TestSCCParameterForwarding, args...; p = nothing, kwargs...
+    )
+    block = only(prob.probs)
+    p === nothing || (block = remake(block; p))
+    return solve(block, NewtonRaphson(), args...; kwargs...)
+end
+
 @testset "solve-time u0 and p overrides for SCCNonlinearProblem" begin
     tol = (; abstol = 1.0e-10, reltol = 1.0e-10)
     kblock(p) = NonlinearProblem(
@@ -233,6 +243,9 @@ end
         @test sol.u ≈ [3] atol = 1.0e-6
         @test parameter_values(sol.prob) == [3.0]
         @test parameter_values(prob) == [1.0]
+        sol = solve(prob, alg; p = [:k => 3.0], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [3] atol = 1.0e-6
 
         prob = SCCNonlinearProblem(
             (xblock(0.8), yblock(1.5)), (Returns(nothing), Returns(nothing)),
@@ -245,6 +258,9 @@ end
         @test state_values(prob.probs[2]) == [1.5]
         @test state_values(sol.prob.probs[1]) == [-0.8]
         @test state_values(sol.prob.probs[2]) == [-1.5]
+        sol = solve(prob, alg; u0 = [:x => -0.8, :y => -1.5], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1, -2] atol = 1.0e-6
     end
 
     @testset "repeated aliased parameter overrides with explicitfuns! callback" for alg in (
@@ -302,7 +318,33 @@ end
         @test parameter_values(prob) == [1.0]
     end
 
-    @testset "unaliased parameter overrides are rejected for SSRootfind" begin
+    @testset "block-local overrides reach the integration algorithms" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        block = NonlinearProblem(
+            NonlinearFunction((u, p) -> [u[1] - u[1]^3]; sys = SymbolCache([:x], [])),
+            [0.8]
+        )
+        prob = SCCNonlinearProblem((block,), (Returns(nothing),))
+        sol = solve(prob, alg; u0 = [:x => -0.8], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1] atol = 1.0e-6
+        @test state_values(block) == [0.8]
+
+        p = [1.0]
+        prob = SCCNonlinearProblem((kblock(p),), (Returns(nothing),), p, true)
+        sol = solve(prob, alg; p = [:k => 3.0], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [3] atol = 1.0e-6
+        @test parameter_values(prob) == [1.0]
+
+        prob = SCCNonlinearProblem((xblock(0.8), xblock(0.8)), (Returns(nothing), Returns(nothing)))
+        sol = solve(prob, alg; u0 = [-0.8], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1, -1] atol = 1.0e-6
+    end
+
+    @testset "unaliased parameter overrides reach the solver wrapped by SSRootfind" begin
         prob = SCCNonlinearProblem(
             (kblock([1.0]),), (Returns(nothing),), [1.0], false;
             sys = SymbolCache([:x], [:k])
@@ -310,9 +352,14 @@ end
         sol = solve(prob, SSRootfind(NewtonRaphson()); tol...)
         @test successful_retcode(sol)
         @test sol.u ≈ [1] atol = 1.0e-6
-        @test_throws ArgumentError solve(
-            prob, SSRootfind(NewtonRaphson()); p = [3.0], tol...
-        )
+        alg = SSRootfind(TestSCCParameterForwarding())
+        sol = solve(prob, alg; tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [1] atol = 1.0e-6
+        sol = solve(prob, alg; p = [3.0], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [3] atol = 1.0e-6
+        @test parameter_values(only(prob.probs)) == [1.0]
     end
 end
 

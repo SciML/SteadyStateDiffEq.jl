@@ -106,12 +106,32 @@ function SciMLBase.__solve(
     return __build_ssrootfind_solution(prob, nlsol)
 end
 
-# Solve-time `u0`/`p` go through `remake`, which chunks `u0` into the blocks and
-# enforces `parameters_alias`; the solve then runs on the updated problem.
+function __scc_resolves_map(index_of, prob, mapping)
+    return all(pair -> index_of(prob, first(pair)) !== nothing, mapping)
+end
+
+function __scc_full_u0(prob, u0)
+    if eltype(u0) <: Pair
+        return __scc_resolves_map(SymbolicIndexingInterface.variable_index, prob, u0)
+    end
+    u0 isa AbstractVector || return false
+    states = state_values(prob)
+    return states !== nothing && length(u0) == length(states)
+end
+
+# Remake full-system overrides, leaving block-local overrides for the wrapped solve.
 function __scc_apply_overrides(prob; u0 = nothing, p = nothing, kwargs...)
-    if p !== nothing && prob.parameters_alias === Val(false)
-        # Unaliased blocks own their parameters, so `p` goes to each block's
-        # solve rather than through the SCC-level `remake`.
+    if u0 !== nothing && !__scc_full_u0(prob, u0)
+        kwargs = (; kwargs..., u0)
+        u0 = nothing
+    end
+    if p !== nothing && (
+            prob.parameters_alias === Val(false) ||
+                (
+                eltype(p) <: Pair &&
+                    !__scc_resolves_map(SymbolicIndexingInterface.parameter_index, prob, p)
+            )
+        )
         kwargs = (; kwargs..., p)
         p = nothing
     end
@@ -129,15 +149,6 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::SSRootfind,
         args...; kwargs...
     )
-    if get(kwargs, :p, nothing) !== nothing && prob.parameters_alias === Val(false)
-        throw(
-            ArgumentError(
-                "`parameters_alias` is `false` for the given `SCCNonlinearProblem`; " *
-                    "`SSRootfind` cannot forward solve-time parameters to independently " *
-                    "owned block parameters. Remake the problem with updated `probs` instead."
-            )
-        )
-    end
     prob, kwargs = __scc_apply_overrides(prob; kwargs...)
     nlsol = solve(prob, alg.alg, args...; kwargs...)
     return __build_ssrootfind_solution(prob, nlsol)

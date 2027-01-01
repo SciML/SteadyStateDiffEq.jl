@@ -84,15 +84,15 @@ abstract type SteadyStateDiffEqAlgorithm <: SciMLBase.AbstractSteadyStateAlgorit
 Solve a steady-state problem by converting it to a `NonlinearProblem` and calling a
 nonlinear solver.
 
-An `SCCNonlinearProblem` can also be solved directly: it is forwarded to `alg`
-unchanged after any solve-time `u0` or aliased `p` override is applied with
-`remake`, preserving its decomposition into linear and nonlinear blocks. This
+An `SCCNonlinearProblem` can also be solved directly: full-system solve-time
+`u0` and aliased `p` overrides are applied with `remake`, preserving the
+decomposition into linear and nonlinear blocks. Other overrides, including
+unaliased `p`, are forwarded to `alg`. This
 requires the SCC solver implementation from `SCCNonlinearSolve.jl` to be loaded,
 for example with `using SCCNonlinearSolve` (`ModelingToolkit.jl` also loads it);
 `alg` may be `nothing` or a nonlinear solver algorithm (wrapped in
 `SCCNonlinearSolve.SCCAlg` automatically), or an `SCCAlg` configured with separate
-linear and nonlinear block solvers. A solve-time `p` override requires aliased
-parameters; for an unaliased problem, remake it with updated subproblems instead.
+linear and nonlinear block solvers.
 
 A `SteadyStateProblem` that records a `lowered_problem` (for example the SCC
 decomposition stored by `ModelingToolkit`) is solved through that lowering;
@@ -155,12 +155,11 @@ are solved directly, and the remaining blocks are integrated to steady state by
 nonlinear block's residual to be attracting under its own pseudo-transient
 dynamics, not a globally attracting concatenated field. A block with no states
 is not integrated; its residual is evaluated once and must be empty. Solve-time
-`u0` and aliased `p` overrides are applied before the blocks are solved; for
-an unaliased problem, `p` is forwarded to the block solves as before. A
-`SteadyStateProblem` that records an `SCCNonlinearProblem` as its
-`lowered_problem` (for example one built by `ModelingToolkit`) takes the same
-sequential solve; when the problem
-has symbolic variables resolved by the lowering, the returned solution is
+full-system `u0` and aliased `p` overrides are applied before the blocks are
+solved. Block-local overrides and unaliased `p` are forwarded to the nonlinear
+block solves. A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering
+(for example one built by `ModelingToolkit`) takes the same sequential solve.
+When the lowering resolves the original problem's symbolic variables, the solution is
 re-expressed on the original `SteadyStateProblem` (with the lowered solution in
 `sol.original`), and otherwise remains expressed on the lowered problem.
 
@@ -263,14 +262,13 @@ are solved directly, and the remaining blocks each run their own SICNM
 continuous-Newton flow on the block residual — so convergence only requires each
 nonlinear block to be tractable for SICNM on its own, not the concatenated
 system. A block with no states does not run a Newton flow; its residual is
-evaluated once and must be empty. Solve-time `u0` and aliased `p` overrides are
-applied before the blocks are solved; for an unaliased problem, `p` is
-forwarded to the block solves as before. A `SteadyStateProblem` that records an
-`SCCNonlinearProblem` as its `lowered_problem` (for example one built by
-`ModelingToolkit`) takes the same sequential solve; when the problem has
-symbolic variables resolved by the
-lowering, the returned solution is re-expressed on the original
-`SteadyStateProblem` (with the lowered solution in `sol.original`), and
+evaluated once and must be empty. Solve-time full-system `u0` and aliased `p`
+overrides are applied before the blocks are solved. Block-local overrides and
+unaliased `p` are forwarded to the nonlinear block solves.
+A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering (for example one
+built by `ModelingToolkit`) takes the same sequential solve. When the lowering
+resolves the original problem's symbolic variables, the solution is re-expressed
+on the original `SteadyStateProblem` (with the lowered solution in `sol.original`), and
 otherwise remains expressed on the lowered problem.
 
 # Arguments
