@@ -231,7 +231,7 @@ end
     yblock(u0) = NonlinearProblem((u, p) -> [4u[1] - u[1]^3], [u0])
 
     @testset "alg=$(nameof(typeof(alg)))" for alg in (
-            SSRootfind(NewtonRaphson()), DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
         )
         p = [1.0]
         prob = SCCNonlinearProblem(
@@ -264,7 +264,7 @@ end
     end
 
     @testset "repeated aliased parameter overrides with explicitfuns! callback" for alg in (
-            SSRootfind(NewtonRaphson()), DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
         )
         make_cb_prob(p) = SCCNonlinearProblem(
             (
@@ -290,7 +290,7 @@ end
     end
 
     @testset "unaliased u0 overrides" for alg in (
-            SSRootfind(NewtonRaphson()), DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
         )
         prob = SCCNonlinearProblem(
             (xblock(0.8), yblock(1.5)), (Returns(nothing), Returns(nothing)),
@@ -376,6 +376,40 @@ end
         @test sol.u ≈ [-1, 1] atol = 1.0e-6
     end
 
+    @testset "paired symbolic overrides use the same block provider" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        p = [0.8, 0.8]
+        block = NonlinearProblem(
+            NonlinearFunction((u, p) -> u .- u .^ 3; sys = SymbolCache([:x], [:j, :k])),
+            [0.8], p
+        )
+        prob = SCCNonlinearProblem(
+            (block,), (Returns(nothing),), p, true; sys = SymbolCache([:x], [:k, :j])
+        )
+        overrides = (; u0 = [:x => :k], p = [:k => -0.8])
+        sol = solve(prob, alg; overrides..., tol...)
+        direct = solve(block, alg; overrides..., tol...)
+        full = solve(remake(prob; overrides...), alg; tol...)
+        @test all(successful_retcode, (sol, direct, full))
+        @test sol.u ≈ [-1] atol = 1.0e-6
+        @test sol.u ≈ direct.u ≈ full.u
+        @test parameter_values(prob) == [0.8, 0.8]
+    end
+
+    @testset "empty symbolic seed maps preserve block seeds" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        prob = SCCNonlinearProblem((kblock([1.0]),), (Returns(nothing),))
+        control = solve(prob, alg; tol...)
+        @test successful_retcode(control)
+        for u0 in (Pair{Symbol, Float64}[], Dict{Symbol, Float64}())
+            sol = solve(prob, alg; u0, tol...)
+            @test successful_retcode(sol)
+            @test sol.u ≈ control.u ≈ [1]
+        end
+    end
+
     @testset "unaliased parameter overrides reach the solver wrapped by SSRootfind" begin
         prob = SCCNonlinearProblem(
             (kblock([1.0]),), (Returns(nothing),), [1.0], false;
@@ -392,6 +426,21 @@ end
         @test successful_retcode(sol)
         @test sol.u ≈ [3] atol = 1.0e-6
         @test parameter_values(only(prob.probs)) == [1.0]
+
+        p = [0.8]
+        block = NonlinearProblem(
+            NonlinearFunction((u, p) -> u .- u .^ 3; sys = SymbolCache([:x], [:k])),
+            [0.8], p
+        )
+        prob = SCCNonlinearProblem(
+            (block,), (Returns(nothing),), p, false; sys = SymbolCache([:x], [:k])
+        )
+        overrides = (; u0 = [:x => :k], p = [:k => -0.8])
+        direct = solve(prob, TestSCCParameterForwarding(); overrides..., tol...)
+        wrapped = solve(prob, alg; overrides..., tol...)
+        @test all(successful_retcode, (direct, wrapped))
+        @test direct.u ≈ wrapped.u ≈ [-1]
+
     end
 end
 
@@ -399,6 +448,12 @@ end
     @testset "alg=$(nameof(typeof(alg)))" for alg in (
             DynamicSS(Rodas5P()), SICNM(Rodas5P()),
         )
+        seeded = NonlinearProblem((u, p) -> 1.0 .- u, Float64[])
+        seeded_prob = SCCNonlinearProblem((seeded,), (Returns(nothing),))
+        sol = solve(seeded_prob, alg; u0 = [0.0])
+        @test successful_retcode(sol)
+        @test sol.u ≈ [1] atol = 1.0e-6
+
         for iip in (false, true)
             counter = Ref(0)
             blk = if iip

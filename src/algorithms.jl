@@ -84,10 +84,8 @@ abstract type SteadyStateDiffEqAlgorithm <: SciMLBase.AbstractSteadyStateAlgorit
 Solve a steady-state problem by converting it to a `NonlinearProblem` and calling a
 nonlinear solver.
 
-An `SCCNonlinearProblem` can also be solved directly: full-system solve-time
-`u0` and aliased `p` overrides are applied with `remake`, preserving the
-decomposition into linear and nonlinear blocks. Other overrides, including
-unaliased `p`, are forwarded to `alg`. This
+An `SCCNonlinearProblem` and solve-time keywords can also be forwarded directly
+to `alg`. Use `remake` for explicit full-system `u0` and `p` overrides. This
 requires the SCC solver implementation from `SCCNonlinearSolve.jl` to be loaded,
 for example with `using SCCNonlinearSolve` (`ModelingToolkit.jl` also loads it);
 `alg` may be `nothing` or a nonlinear solver algorithm (wrapped in
@@ -153,15 +151,16 @@ solutions through `explicitfuns!` as in the SCC solve. `LinearProblem` blocks
 are solved directly, and the remaining blocks are integrated to steady state by
 `DynamicSS` on the block residual — so convergence only requires each
 nonlinear block's residual to be attracting under its own pseudo-transient
-dynamics, not a globally attracting concatenated field. A block with no states
-is not integrated; its residual is evaluated once and must be empty. Solve-time
-full-system `u0` and aliased `p` overrides are applied before the blocks are
+dynamics, not a globally attracting concatenated field. Without an override
+that supplies a state, a stateless block is evaluated once and its residual
+must be empty. Solve-time full-system `u0` and aliased `p` overrides are applied before the blocks are
 solved. Block-local overrides and unaliased `p` are forwarded to the nonlinear
 block solves. A symbolic `u0` map whose keys all name nonlinear block variables
 is interpreted by the blocks, even when those keys also name whole-system
-variables. Use `remake(prob; u0 = ...)` before calling `solve` to select the
-whole-system interpretation explicitly. A `SteadyStateProblem` with an
-`SCCNonlinearProblem` lowering
+variables. A symbolic parameter map that resolves in the blocks is forwarded
+with a block-local symbolic seed. Use `remake(prob; u0 = ..., p = ...)` before
+calling `solve` to select the whole-system interpretation explicitly.
+A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering
 (for example one built by `ModelingToolkit`) takes the same sequential solve.
 When the lowering resolves the original problem's symbolic variables, the solution is
 re-expressed on the original `SteadyStateProblem` (with the lowered solution in
@@ -265,14 +264,15 @@ solutions through `explicitfuns!` as in the SCC solve. `LinearProblem` blocks
 are solved directly, and the remaining blocks each run their own SICNM
 continuous-Newton flow on the block residual — so convergence only requires each
 nonlinear block to be tractable for SICNM on its own, not the concatenated
-system. A block with no states does not run a Newton flow; its residual is
-evaluated once and must be empty. Solve-time full-system `u0` and aliased `p`
+system. Without an override that supplies a state, a stateless block is
+evaluated once and its residual must be empty. Solve-time full-system `u0` and aliased `p`
 overrides are applied before the blocks are solved. Block-local overrides and
 unaliased `p` are forwarded to the nonlinear block solves.
 A symbolic `u0` map whose keys all name nonlinear block variables is interpreted
-by the blocks, even when those keys also name whole-system variables. Use
-`remake(prob; u0 = ...)` before calling `solve` to select the whole-system
-interpretation explicitly.
+by the blocks, even when those keys also name whole-system variables. A symbolic
+parameter map that resolves in the blocks is forwarded with a block-local
+symbolic seed. Use `remake(prob; u0 = ..., p = ...)` before calling `solve` to
+select the whole-system interpretation explicitly.
 A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering (for example one
 built by `ModelingToolkit`) takes the same sequential solve. When the lowering
 resolves the original problem's symbolic variables, the solution is re-expressed

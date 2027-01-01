@@ -110,20 +110,19 @@ function __scc_resolves_map(index_of, prob, mapping)
     return all(pair -> index_of(prob, first(pair)) !== nothing, mapping)
 end
 
-function __scc_has_block_variable(prob, symbol)
-    return any(prob.probs) do block
-        block isa NonlinearProblem &&
-            SymbolicIndexingInterface.variable_index(block, symbol) !== nothing
+function __scc_resolves_block_map(index_of, prob, mapping)
+    return all(mapping) do pair
+        any(prob.probs) do block
+            block isa NonlinearProblem && index_of(block, first(pair)) !== nothing
+        end
     end
 end
 
-function __scc_full_u0(prob, alg, u0)
+function __scc_full_u0(prob, u0)
     if eltype(u0) <: Pair
-        if alg isa Union{DynamicSS, SICNM} && !isempty(u0) &&
-                all(pair -> __scc_has_block_variable(prob, first(pair)), u0)
-            return false
-        end
-        return __scc_resolves_map(SymbolicIndexingInterface.variable_index, prob, u0)
+        return !isempty(u0) &&
+            !__scc_resolves_block_map(SymbolicIndexingInterface.variable_index, prob, u0) &&
+            __scc_resolves_map(SymbolicIndexingInterface.variable_index, prob, u0)
     end
     u0 isa AbstractVector || return false
     states = state_values(prob)
@@ -131,20 +130,22 @@ function __scc_full_u0(prob, alg, u0)
 end
 
 # Remake full-system overrides, leaving block-local overrides for the wrapped solve.
-function __scc_apply_overrides(prob, alg; u0 = nothing, p = nothing, kwargs...)
-    if u0 !== nothing && !__scc_full_u0(prob, alg, u0)
-        kwargs = (; kwargs..., u0)
-        u0 = nothing
+function __scc_apply_overrides(prob; u0 = nothing, p = nothing, kwargs...)
+    forward_u0 = u0 !== nothing && !__scc_full_u0(prob, u0)
+    forward_p = p !== nothing && prob.parameters_alias === Val(false)
+    if p !== nothing && eltype(p) <: Pair
+        paired_block_seed = forward_u0 && eltype(u0) <: Pair && !isempty(u0) &&
+            __scc_resolves_block_map(SymbolicIndexingInterface.parameter_index, prob, p)
+        forward_p |= paired_block_seed ||
+            !__scc_resolves_map(SymbolicIndexingInterface.parameter_index, prob, p)
     end
-    if p !== nothing && (
-            prob.parameters_alias === Val(false) ||
-                (
-                eltype(p) <: Pair &&
-                    !__scc_resolves_map(SymbolicIndexingInterface.parameter_index, prob, p)
-            )
-        )
+    if forward_p
         kwargs = (; kwargs..., p)
         p = nothing
+    end
+    if forward_u0
+        kwargs = (; kwargs..., u0)
+        u0 = nothing
     end
     if u0 !== nothing || p !== nothing
         prob = remake(prob; u0 = u0 === nothing ? missing : u0, p = p === nothing ? missing : p)
@@ -160,7 +161,6 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::SSRootfind,
         args...; kwargs...
     )
-    prob, kwargs = __scc_apply_overrides(prob, alg; kwargs...)
     nlsol = solve(prob, alg.alg, args...; kwargs...)
     return __build_ssrootfind_solution(prob, nlsol)
 end
@@ -195,7 +195,9 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::Union{DynamicSS, SICNM},
         args...; kwargs...
     )
-    prob, kwargs = __scc_apply_overrides(prob, alg; kwargs...)
+    prob, kwargs = __scc_apply_overrides(prob; kwargs...)
+    forwarded_u0 = get(kwargs, :u0, nothing)
+    use_stored_seed = forwarded_u0 === nothing || isempty(forwarded_u0)
     sols = ()
     for i in eachindex(prob.probs)
         block = prob.probs[i]
@@ -212,7 +214,7 @@ function SciMLBase.solve(
             SciMLBase.build_linear_solution(
                 nothing, linsol.u, resid, nothing; retcode = linsol.retcode
             )
-        elseif state_values(block) !== nothing && isempty(state_values(block))
+        elseif use_stored_seed && state_values(block) !== nothing && isempty(state_values(block))
             # A stateless block carries no integration; its residual must be
             # identically empty, which is verified by evaluating it once.
             u = copy(state_values(block))
