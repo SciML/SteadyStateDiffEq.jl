@@ -106,6 +106,54 @@ function SciMLBase.__solve(
     return __build_ssrootfind_solution(prob, nlsol)
 end
 
+function __scc_resolves_map(index_of, prob, mapping)
+    return all(pair -> index_of(prob, first(pair)) !== nothing, mapping)
+end
+
+function __scc_resolves_block_map(index_of, prob, mapping)
+    return all(mapping) do pair
+        any(prob.probs) do block
+            block isa NonlinearProblem && index_of(block, first(pair)) !== nothing
+        end
+    end
+end
+
+function __scc_full_u0(prob, u0)
+    if eltype(u0) <: Pair
+        return !isempty(u0) &&
+            !__scc_resolves_block_map(SymbolicIndexingInterface.variable_index, prob, u0) &&
+            __scc_resolves_map(SymbolicIndexingInterface.variable_index, prob, u0)
+    end
+    u0 isa AbstractVector || return false
+    states = state_values(prob)
+    return states !== nothing && length(u0) == length(states)
+end
+
+# Remake full-system overrides, leaving block-local overrides for the wrapped solve.
+function __scc_apply_overrides(prob; u0 = nothing, p = nothing, kwargs...)
+    forward_u0 = u0 !== nothing && !__scc_full_u0(prob, u0)
+    forward_p = p !== nothing && prob.parameters_alias === Val(false)
+    if p !== nothing && eltype(p) <: Pair
+        whole_symbolic_seed = u0 !== nothing && !forward_u0 && eltype(u0) <: Pair
+        block_p = !whole_symbolic_seed && !isempty(p) &&
+            __scc_resolves_block_map(SymbolicIndexingInterface.parameter_index, prob, p)
+        forward_p |= block_p ||
+            !__scc_resolves_map(SymbolicIndexingInterface.parameter_index, prob, p)
+    end
+    if forward_p
+        kwargs = (; kwargs..., p)
+        p = nothing
+    end
+    if forward_u0
+        kwargs = (; kwargs..., u0)
+        u0 = nothing
+    end
+    if u0 !== nothing || p !== nothing
+        prob = remake(prob; u0 = u0 === nothing ? missing : u0, p = p === nothing ? missing : p)
+    end
+    return prob, kwargs
+end
+
 # An SCCNonlinearProblem has no top-level `u0`/`kwargs` fields, so it cannot go
 # through the generic AbstractNonlinearProblem solve preprocessing. Forward it
 # directly to the wrapped algorithm instead, which dispatches to the SCC solver
@@ -116,6 +164,25 @@ function SciMLBase.solve(
     )
     nlsol = solve(prob, alg.alg, args...; kwargs...)
     return __build_ssrootfind_solution(prob, nlsol)
+end
+
+# Evaluate a stateless block's residual once: out-of-place blocks return it,
+# in-place blocks write into a `resid_prototype`-sized buffer. `HomotopyProblem`
+# residuals take the continuation parameter `λ`, evaluated at its end.
+function __scc_stateless_resid(
+        block::Union{NonlinearProblem, SciMLBase.HomotopyProblem}, u
+    )
+    p = parameter_values(block)
+    f = block.f
+    args = block isa SciMLBase.HomotopyProblem ? (u, p, last(block.λspan)) : (u, p)
+    if isinplace(block)
+        fbase = f isa SciMLBase.HomotopyNonlinearFunction ? f.f : f
+        proto = hasproperty(fbase, :resid_prototype) ? fbase.resid_prototype : nothing
+        resid = proto === nothing ? similar(u) : similar(proto)
+        f(resid, args...)
+        return resid
+    end
+    return f(args...)
 end
 
 # `DynamicSS`/`SICNM` on an `SCCNonlinearProblem` solve the blocks sequentially
@@ -129,6 +196,9 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::Union{DynamicSS, SICNM},
         args...; kwargs...
     )
+    prob, kwargs = __scc_apply_overrides(prob; kwargs...)
+    forwarded_u0 = get(kwargs, :u0, nothing)
+    use_stored_seed = forwarded_u0 === nothing || isempty(forwarded_u0)
     sols = ()
     for i in eachindex(prob.probs)
         block = prob.probs[i]
@@ -144,6 +214,19 @@ function SciMLBase.solve(
             resid = linsol.resid === nothing ? A * linsol.u - b : linsol.resid
             SciMLBase.build_linear_solution(
                 nothing, linsol.u, resid, nothing; retcode = linsol.retcode
+            )
+        elseif use_stored_seed && state_values(block) !== nothing && isempty(state_values(block))
+            # A stateless block carries no integration; its residual must be
+            # identically empty, which is verified by evaluating it once.
+            u = copy(state_values(block))
+            resid = __scc_stateless_resid(block, u)
+            isempty(resid) || throw(
+                DimensionMismatch(
+                    "SCC block $i has no states but a residual of length $(length(resid))"
+                )
+            )
+            SciMLBase.build_solution(
+                block, nothing, u, resid; retcode = ReturnCode.Success
             )
         else
             # `HomotopyProblem` has no `solve` preprocessing support
