@@ -110,8 +110,19 @@ function __scc_resolves_map(index_of, prob, mapping)
     return all(pair -> index_of(prob, first(pair)) !== nothing, mapping)
 end
 
-function __scc_full_u0(prob, u0)
+function __scc_has_block_variable(prob, symbol)
+    return any(prob.probs) do block
+        block isa NonlinearProblem &&
+            SymbolicIndexingInterface.variable_index(block, symbol) !== nothing
+    end
+end
+
+function __scc_full_u0(prob, alg, u0)
     if eltype(u0) <: Pair
+        if alg isa Union{DynamicSS, SICNM} && !isempty(u0) &&
+                all(pair -> __scc_has_block_variable(prob, first(pair)), u0)
+            return false
+        end
         return __scc_resolves_map(SymbolicIndexingInterface.variable_index, prob, u0)
     end
     u0 isa AbstractVector || return false
@@ -120,8 +131,8 @@ function __scc_full_u0(prob, u0)
 end
 
 # Remake full-system overrides, leaving block-local overrides for the wrapped solve.
-function __scc_apply_overrides(prob; u0 = nothing, p = nothing, kwargs...)
-    if u0 !== nothing && !__scc_full_u0(prob, u0)
+function __scc_apply_overrides(prob, alg; u0 = nothing, p = nothing, kwargs...)
+    if u0 !== nothing && !__scc_full_u0(prob, alg, u0)
         kwargs = (; kwargs..., u0)
         u0 = nothing
     end
@@ -149,7 +160,7 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::SSRootfind,
         args...; kwargs...
     )
-    prob, kwargs = __scc_apply_overrides(prob; kwargs...)
+    prob, kwargs = __scc_apply_overrides(prob, alg; kwargs...)
     nlsol = solve(prob, alg.alg, args...; kwargs...)
     return __build_ssrootfind_solution(prob, nlsol)
 end
@@ -184,7 +195,7 @@ function SciMLBase.solve(
         prob::SciMLBase.SCCNonlinearProblem, alg::Union{DynamicSS, SICNM},
         args...; kwargs...
     )
-    prob, kwargs = __scc_apply_overrides(prob; kwargs...)
+    prob, kwargs = __scc_apply_overrides(prob, alg; kwargs...)
     sols = ()
     for i in eachindex(prob.probs)
         block = prob.probs[i]

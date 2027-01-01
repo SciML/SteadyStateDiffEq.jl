@@ -157,7 +157,11 @@ dynamics, not a globally attracting concatenated field. A block with no states
 is not integrated; its residual is evaluated once and must be empty. Solve-time
 full-system `u0` and aliased `p` overrides are applied before the blocks are
 solved. Block-local overrides and unaliased `p` are forwarded to the nonlinear
-block solves. A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering
+block solves. A symbolic `u0` map whose keys all name nonlinear block variables
+is interpreted by the blocks, even when those keys also name whole-system
+variables. Use `remake(prob; u0 = ...)` before calling `solve` to select the
+whole-system interpretation explicitly. A `SteadyStateProblem` with an
+`SCCNonlinearProblem` lowering
 (for example one built by `ModelingToolkit`) takes the same sequential solve.
 When the lowering resolves the original problem's symbolic variables, the solution is
 re-expressed on the original `SteadyStateProblem` (with the lowered solution in
@@ -265,6 +269,10 @@ system. A block with no states does not run a Newton flow; its residual is
 evaluated once and must be empty. Solve-time full-system `u0` and aliased `p`
 overrides are applied before the blocks are solved. Block-local overrides and
 unaliased `p` are forwarded to the nonlinear block solves.
+A symbolic `u0` map whose keys all name nonlinear block variables is interpreted
+by the blocks, even when those keys also name whole-system variables. Use
+`remake(prob; u0 = ...)` before calling `solve` to select the whole-system
+interpretation explicitly.
 A `SteadyStateProblem` with an `SCCNonlinearProblem` lowering (for example one
 built by `ModelingToolkit`) takes the same sequential solve. When the lowering
 resolves the original problem's symbolic variables, the solution is re-expressed

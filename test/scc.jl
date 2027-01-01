@@ -344,6 +344,38 @@ end
         @test sol.u ≈ [-1, -1] atol = 1.0e-6
     end
 
+    @testset "symbolic block seeds take precedence over SCC names" for alg in (
+            DynamicSS(Rodas5P()), SICNM(Rodas5P()),
+        )
+        symbolic_block(p) = NonlinearProblem(
+            NonlinearFunction(
+                (u, p) -> [u[1] - u[1]^3]; sys = SymbolCache([:x], [:k])
+            ), [0.8], p
+        )
+        block = symbolic_block([0.8])
+        prob = SCCNonlinearProblem(
+            (block,), (Returns(nothing),), [0.8], false;
+            sys = SymbolCache([:x], [:k])
+        )
+        sol = solve(prob, alg; u0 = [:x => :k], p = [:k => -0.8], tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1] atol = 1.0e-6
+        @test state_values(block) == [0.8]
+        @test parameter_values(block) == [0.8]
+
+        prob = SCCNonlinearProblem(
+            (symbolic_block([0.8]), symbolic_block([0.8])),
+            (Returns(nothing), Returns(nothing)); sys = SymbolCache([:x, :y], [])
+        )
+        u0 = [:x => -0.8]
+        sol = solve(prob, alg; u0, tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1, -1] atol = 1.0e-6
+        sol = solve(remake(prob; u0), alg; tol...)
+        @test successful_retcode(sol)
+        @test sol.u ≈ [-1, 1] atol = 1.0e-6
+    end
+
     @testset "unaliased parameter overrides reach the solver wrapped by SSRootfind" begin
         prob = SCCNonlinearProblem(
             (kblock([1.0]),), (Returns(nothing),), [1.0], false;
