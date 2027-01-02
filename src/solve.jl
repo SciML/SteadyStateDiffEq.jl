@@ -455,9 +455,12 @@ function __dynamicss_ode_setup(
     haskey(odesolve_kwargs, :callback) &&
         (callback = CallbackSet(callback, odesolve_kwargs[:callback]))
     run_kwargs = pairs(__without_verbose(kwargs))
-    odeprob = ODEProblem{isinplace(prob), SciMLBase.specialization(prob.f)}(
-        f, prob.u0, tspan, prob.p
-    )
+    specialization = SciMLBase.specialization(prob.f)
+    odeprob = if f isa SciMLBase.ODEFunction && specialization === SciMLBase.FunctionWrapperSpecialize
+        ODEProblem{isinplace(prob)}(f, prob.u0, tspan, prob.p)
+    else
+        ODEProblem{isinplace(prob), specialization}(f, prob.u0, tspan, prob.p)
+    end
     odealias = SciMLBase.ODEAliasSpecifier(;
         alias_p = alias.alias_p, alias_f = alias.alias_f, alias_u0 = alias.alias_u0
     )

@@ -76,6 +76,31 @@ end
     @test spec(nl(Full)) === Full
 end
 
+@testset "DynamicSS preserves eagerly wrapped ODE metadata" begin
+    rhs!(du, u, p, t) = (du[1] = u[1] - u[1]^3; nothing)
+    jac!(J, u, p, t) = (J[1, 1] = 1 - 3u[1]^2; nothing)
+    tgrad!(dT, u, p, t) = (dT[1] = 0.0; nothing)
+    u0 = [0.5]
+    tspan = (0.0, Inf)
+    mass_matrix = reshape([-1.0], 1, 1)
+    S = SciMLBase.FunctionWrapperSpecialize
+    wrapped = ODEProblem{true, S}(rhs!, u0, tspan, nothing).f
+    f = ODEFunction{true, S}(wrapped; mass_matrix, jac = jac!, tgrad = tgrad!)
+    prob = SteadyStateProblem(ODEProblem(f, u0, tspan, nothing))
+    alg = DynamicSS(Rodas5P(; autodiff = AutoFiniteDiff()))
+    tolerances = (; abstol = 1.0e-10, reltol = 1.0e-10)
+    cache = init(prob, alg; tolerances...)
+    for sol in (solve(prob, alg; tolerances...), solve!(cache))
+        @test sol.retcode == ReturnCode.Success
+        @test abs(only(sol.u)) < 2.0e-7
+        ode_f = sol.original.prob.f
+        @test SciMLBase.specialization(ode_f) === S
+        @test ode_f.mass_matrix == mass_matrix
+        @test ode_f.jac === jac!
+        @test ode_f.tgrad === tgrad!
+    end
+end
+
 # Float32
 u0 = [0.0f0, 0.0f0]
 
