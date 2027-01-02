@@ -34,6 +34,6 @@ using PrecompileTools: @compile_workload, @setup_workload
         )
 
         NonlinearProblem(prob_vector)
-        ODEProblem{true, true}(_precompile_f_iip, u0, (0.0, Inf), nothing)
+        ODEProblem{true, SciMLBase.AutoSpecialize}(_precompile_f_iip, u0, (0.0, Inf), nothing)
     end
 end
